@@ -4,7 +4,7 @@ import { Effect, FileSystem, Result } from "effect"
 import { isPlatformError } from "effect/PlatformError"
 import * as os from "node:os"
 import * as path from "node:path"
-import { applyBindings, validateBindings, type LocalBindings } from "../domain/bindings.ts"
+import { applyBindings, PROMPT_SLOTS, validateBindings, type LocalBindings } from "../domain/bindings.ts"
 import { fromPlatformError } from "../domain/errors.ts"
 import { AgentIds, validateManifestData, type Manifest } from "../domain/manifest.ts"
 import { inside, isAbsoluteWithoutTraversal, isIdentifier, isSafeBindingPath } from "../domain/paths.ts"
@@ -89,6 +89,14 @@ export const previewSetup = Effect.fnUntraced(function*(file: string, options: S
     }
   }
   for (const [id, profile] of Object.entries(spec.profiles) as Array<[string, any]>) if (profile.cwd === undefined) bindings.profiles[id] = { cwd: "." }
+  // A prompt file declared as bound elsewhere (null) has no discoverable local path: name it.
+  for (const [id, profile] of Object.entries(spec.profiles) as Array<[string, any]>) {
+    for (const slot of PROMPT_SLOTS) {
+      if (slot.reduce<any>((node, key) => (node && typeof node === "object" ? node[key] : undefined), profile.prompt) === null) {
+        problems.push({ location: `profiles.${id}.prompt.${slot.join(".")}`, reason: "declared prompt file needs a local absolute path in the bindings file" })
+      }
+    }
+  }
   let piExecutable: string | undefined
   const sdkProfiles = Object.entries(intent.profiles).filter(([, profile]) =>
     intent.targets.pi && intent.version === 2 && (!profile.agents || profile.agents.pi) && resolvePiPolicy(intent.native?.pi, profile.native?.pi).route === "sdk-host")

@@ -119,6 +119,12 @@ describe("profile prompt manifest surface", () => {
     expect(shown).not.toContain("codex secret-ish")
     expect(shown).toContain(`<prompt text: ${MARKER.length} characters, sha256 `)
     expect(shown).toContain("text stays")
+    // Serialized manifest text in a change (repo-init/configure before/after) is redacted too.
+    const change = { changes: [{ file: "/r/profiles.json", before: null, after: JSON.stringify({ profiles: { dev: { prompt: { text: MARKER } } } }) }] }
+    const text = JSON.stringify(redactPromptText(change))
+    expect(text).not.toContain("PROFILE-PROMPT-MARKER")
+    expect(text).toContain("<prompt text: ")
+    expect(redactPromptText("{ not json \"prompt\"")).toBe("{ not json \"prompt\"")
   })
 })
 
