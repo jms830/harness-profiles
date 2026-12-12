@@ -8,8 +8,7 @@ import { spawn } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { describePiContext, inspectPiContext, piLaunchContribution, type PiLaunchContribution, resolvePiPolicy } from "../../../src/native/pi/context.ts"
-import { PI_HOST_FILE } from "../../../src/native/pi/context-host.ts"
+import { describePiContext, inspectPiContext, piLaunchContribution, type PiLaunchContribution, PROFILE_PROMPT_FILE, resolvePiPolicy } from "../../../src/native/pi/context.ts"
 
 const PI = path.join(os.homedir(), ".pi/agent/install/releases/1.4.0/node_modules/@earendil-works/pi-coding-agent")
 const NODE = Bun.which("node")
@@ -46,7 +45,7 @@ export default function (pi) {
 }\n`
 const loadMarker = (file: string) => `import { writeFileSync } from "node:fs";\nexport default function () { writeFileSync(${JSON.stringify(file)}, "1"); }\n`
 
-const setup = async () => {
+const setup = async (prompt?: string) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hprof-pi-args-")))
   roots.push(root)
   const base = path.join(root, "base")
@@ -70,7 +69,8 @@ const setup = async () => {
     target: { executable: "pi", prefixArgs: [] },
     skills: ["alpha"],
     profilePreferences: {},
-    mcp: { extensions: [path.join(root, "ext", "mcp-like.mjs")], builtins: [] }
+    mcp: { extensions: [path.join(root, "ext", "mcp-like.mjs")], builtins: [] },
+    ...(prompt === undefined ? {} : { prompt })
   })
   if (Result.isFailure(result)) throw new Error(result.failure.message)
   const c: PiLaunchContribution = result.success
@@ -85,7 +85,9 @@ const setup = async () => {
 const host = (s: Awaited<ReturnType<typeof setup>>, args: ReadonlyArray<string>, stdin = "") =>
   new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const env = { PATH: process.env.PATH!, HOME: path.join(s.root, "home"), TMPDIR: os.tmpdir(), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...s.c.env }
-    const child = spawn(s.c.executable, [path.join(s.generation, PI_HOST_FILE), ...args], { cwd: s.proj, env, stdio: ["pipe", "pipe", "pipe"] })
+    // The contribution's curated arguments (host module, profile prompt) with `{generated}` resolved, then the forwarded ones.
+    const curated = s.c.args.map((a) => (typeof a === "string" ? a : path.join(s.generation, a.generated)))
+    const child = spawn(s.c.executable, [...curated, ...args], { cwd: s.proj, env, stdio: ["pipe", "pipe", "pipe"] })
     let out = ""
     let err = ""
     child.stdout.on("data", (d) => (out += d))
@@ -139,6 +141,30 @@ describe.skipIf(!available)("sdk-host forwarded Pi arguments (installed Pi 1.4.0
     expect(seen.trusted).toBe(false)
     expect(seen.systemPrompt).toContain("REPLACED_PROMPT")
     expect(seen.tools).toEqual([])
+  }, 60000)
+
+  test("profile prompt: appended after Pi's default prompt from the generated file; forwarded appends follow it", async () => {
+    const s = await setup("PROFILE_PROMPT_MARKER: review carefully.\n")
+    const r = await host(s, ["-e", path.join(s.root, "ext", "muster.mjs"), "--append-system-prompt", "APPENDED_MARKER", "-p", "hi"])
+    expect(r.code, r.err).toBe(0)
+    const seen = JSON.parse(fs.readFileSync(s.record, "utf-8"))
+    const prompt: string = seen.systemPrompt
+    expect(prompt).toContain("You are an expert coding assistant operating inside pi")
+    expect(prompt).toContain("PROFILE_PROMPT_MARKER: review carefully.")
+    // The value is the generated file's body, not its path.
+    expect(prompt).not.toContain(PROFILE_PROMPT_FILE)
+    expect(prompt.indexOf("PROFILE_PROMPT_MARKER")).toBeLessThan(prompt.indexOf("APPENDED_MARKER"))
+    expect(prompt.indexOf("operating inside pi")).toBeLessThan(prompt.indexOf("PROFILE_PROMPT_MARKER"))
+  }, 60000)
+
+  test("profile prompt survives a forwarded --system-prompt (replaces only Pi's default preamble)", async () => {
+    const s = await setup("PROFILE_PROMPT_MARKER")
+    const r = await host(s, ["-e", path.join(s.root, "ext", "muster.mjs"), "--system-prompt", "REPLACED_PROMPT", "-p", "hi"])
+    expect(r.code, r.err).toBe(0)
+    const prompt: string = JSON.parse(fs.readFileSync(s.record, "utf-8")).systemPrompt
+    expect(prompt).toContain("REPLACED_PROMPT")
+    expect(prompt).toContain("PROFILE_PROMPT_MARKER")
+    expect(prompt).not.toContain("operating inside pi")
   }, 60000)
 
   test("an extension flag nothing registered fails with Pi's Unknown option before any request", async () => {

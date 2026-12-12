@@ -33,6 +33,12 @@ export type InheritedKey = typeof INHERITED_PREFERENCE_KEYS[number]
 export type InheritedPreference = string | ReadonlyArray<string>
 const THINKING_LEVELS: ReadonlyArray<string> = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 export const EMPTY_PROMPT_FILE = "hprof-empty-prompt.md"
+/**
+ * Generation file holding the profile prompt (domain/prompt.ts), passed as the
+ * `--append-system-prompt` value. Pi reads an existing path as a file, so the text
+ * never travels in argv and is never mistaken for a path.
+ */
+export const PROFILE_PROMPT_FILE = "hprof-profile-prompt.md"
 
 // ---------------------------------------------------------------------------
 // Manifest fragment
@@ -359,7 +365,7 @@ const LIMITS = {
   ],
   baseAgentDir: [
     "Experimental: Pi runs on the BASE agent dir. Native writes during a profile session (saved default model, /settings, project trust, /mcp edits) change base files.",
-    "Base SYSTEM.md/APPEND_SYSTEM.md are suppressed only through hprof-owned empty --system-prompt/--append-system-prompt files.",
+    "Base SYSTEM.md/APPEND_SYSTEM.md are suppressed only through hprof-owned --system-prompt (an empty file) and --append-system-prompt (the profile prompt, else an empty file) values.",
     "Model preferences are live from base settings.json; profile preferences are applied as --provider/--model/--thinking launch flags.",
     "Theme suppression by --no-themes is not observed by the hprof probe."
   ],
@@ -519,6 +525,8 @@ export interface PiLaunchInput {
   readonly mcp?: PiMcpInput
   /** Profile `settings.pi` (explicit preferences). */
   readonly profilePreferences: PiProfilePreferences & { readonly quietStartup?: boolean | "header" }
+  /** Resolved profile prompt text: written to {@link PROFILE_PROMPT_FILE} and appended after Pi's default prompt. */
+  readonly prompt?: string
 }
 export interface PiLaunchContribution {
   readonly executable: string
@@ -588,6 +596,10 @@ export const piLaunchContribution = (description: PiContextDescription, input: P
   const skillPath = (id: string) => ({ generated: `skills/${id}` })
   const explicit = Object.fromEntries(INHERITED_PREFERENCE_KEYS.flatMap((k) => (input.profilePreferences[k] !== undefined ? [[k, input.profilePreferences[k]]] : [])))
   const quiet = input.profilePreferences.quietStartup !== undefined ? { quietStartup: input.profilePreferences.quietStartup } : {}
+  // Append-only: the profile prompt is Pi's addendum section, never --system-prompt (which drops Pi's
+  // default preamble, tool list and rules). Forwarded --append-system-prompt values accumulate after it.
+  const promptFiles: ReadonlyArray<GeneratedFile> = input.prompt === undefined ? [] : [{ relative: PROFILE_PROMPT_FILE, content: input.prompt }]
+  const promptArgs: ReadonlyArray<LaunchArg> = input.prompt === undefined ? [] : ["--append-system-prompt", { generated: PROFILE_PROMPT_FILE }]
 
   if (description.route === "sdk-host") {
     const resolvedPrefs = Object.fromEntries(INHERITED_PREFERENCE_KEYS.flatMap((k) => (description.preferences.values[k].value !== null ? [[k, description.preferences.values[k].value]] : [])))
@@ -609,11 +621,12 @@ export const piLaunchContribution = (description: PiContextDescription, input: P
     }
     return Result.succeed({
       executable: description.runtime.node!,
-      args: [{ generated: PI_HOST_FILE }],
+      args: [{ generated: PI_HOST_FILE }, ...promptArgs],
       env: { PI_CODING_AGENT_DIR: description.privateAgentDir },
       generated: [
         { relative: PI_HOST_FILE, content: piHostSource },
-        { relative: PI_HOST_CONFIG_FILE, content: `${JSON.stringify(config, null, 2)}\n` }
+        { relative: PI_HOST_CONFIG_FILE, content: `${JSON.stringify(config, null, 2)}\n` },
+        ...promptFiles
       ],
       settings: { ...HARDENED_SETTINGS, ...resolvedPrefs, ...quiet }
     })
@@ -640,12 +653,13 @@ export const piLaunchContribution = (description: PiContextDescription, input: P
         ...target.prefix,
         ...resources,
         "--session-dir", path.join(description.privateAgentDir, "sessions"),
+        // Both slots are always occupied: that is what keeps the base SYSTEM.md/APPEND_SYSTEM.md out.
         "--system-prompt", { generated: EMPTY_PROMPT_FILE },
-        "--append-system-prompt", { generated: EMPTY_PROMPT_FILE },
+        "--append-system-prompt", { generated: input.prompt === undefined ? EMPTY_PROMPT_FILE : PROFILE_PROMPT_FILE },
         ...overrides
       ],
       env: { PI_CODING_AGENT_DIR: description.base.agentDir! },
-      generated: [{ relative: EMPTY_PROMPT_FILE, content: "" }],
+      generated: [{ relative: EMPTY_PROMPT_FILE, content: "" }, ...promptFiles],
       settings: null,
       conditionalArgs
     })
@@ -654,9 +668,9 @@ export const piLaunchContribution = (description: PiContextDescription, input: P
   // isolated
   return Result.succeed({
     executable: target.executable,
-    args: [...target.prefix, ...resources],
+    args: [...target.prefix, ...resources, ...promptArgs],
     env: { PI_CODING_AGENT_DIR: description.privateAgentDir },
-    generated: [],
+    generated: [...promptFiles],
     settings: { ...HARDENED_SETTINGS, ...explicit, ...quiet },
     conditionalArgs
   })

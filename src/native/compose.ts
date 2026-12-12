@@ -183,7 +183,8 @@ export const composePi = Effect.fnUntraced(function*(input: PiCompositionInput) 
     target: input.target,
     skills: input.skills,
     mcp: { extensions: mcpExtensions, builtins: mcp.builtins },
-    profilePreferences: input.preferences
+    profilePreferences: input.preferences,
+    ...(input.prompt === undefined ? {} : { prompt: input.prompt })
   })
   const limitations = [...nativeContext.limitations, ...mcp.limitations, ...mcp.oauthServers.map((server) => server.readiness)]
   if (Result.isFailure(contribution)) {

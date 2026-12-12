@@ -8,14 +8,17 @@ import * as os from "node:os"
 import * as path from "node:path"
 import {
   describePiContext,
+  EMPTY_PROMPT_FILE,
   inspectPiContext,
   type PiContextDescription,
   PiContextPolicy,
   piLaunchContribution,
   type PiLaunchInput,
+  PROFILE_PROMPT_FILE,
   resolvePiPolicy,
   selectPiBase
 } from "../../../src/native/pi/context.ts"
+import { validGeneratedFiles } from "../../../src/views/transactions.ts"
 import { PI_HOST_CONFIG_FILE, PI_HOST_FILE } from "../../../src/native/pi/context-host.ts"
 import { piInventory } from "../../../src/launch/native-args/pi.ts"
 
@@ -312,5 +315,45 @@ describe("launch contribution", () => {
     }
     // Nothing selected: no conditional group at all.
     expect(contribution(await describeWorld(w, { identity: "isolated" })).conditionalArgs ?? []).toEqual([])
+  })
+
+  test("profile prompt: one generated file in the append slot on every route; never --system-prompt", async () => {
+    const w = world()
+    const prompt = "PROFILE_PROMPT_MARKER\nsecond line"
+    const file = { relative: PROFILE_PROMPT_FILE, content: prompt }
+    const appendPair = ["--append-system-prompt", { generated: PROFILE_PROMPT_FILE }]
+    const pairs = (args: ReadonlyArray<unknown>, flag: string) => args.flatMap((a, i) => (a === flag ? [args[i + 1]] : []))
+    for (const route of [{}, { identity: "isolated" as const }, { route: "base-agent-dir" as const }]) {
+      const c = contribution(await describeWorld(w, route), { prompt })
+      expect(c.generated.filter((g) => g.relative === PROFILE_PROMPT_FILE)).toEqual([file])
+      expect(pairs(c.args, "--append-system-prompt")).toEqual([{ generated: PROFILE_PROMPT_FILE }])
+      expect(JSON.stringify(c.args)).not.toContain("PROFILE_PROMPT_MARKER")
+      expect(pairs(c.args, "--system-prompt")).not.toContainEqual({ generated: PROFILE_PROMPT_FILE })
+      const at = c.args.findIndex((a) => a === "--append-system-prompt")
+      expect(c.args.slice(at, at + 2)).toEqual(appendPair)
+    }
+    // sdk-host: the prompt follows the host module, before forwarded arguments.
+    expect(contribution(await describeWorld(w), { prompt }).args).toEqual([{ generated: PI_HOST_FILE }, ...appendPair])
+  })
+
+  test("base-agent-dir substitution table: both prompt slots are always occupied", async () => {
+    const w = world()
+    const d = await describeWorld(w, { route: "base-agent-dir" })
+    const slots = (c: { args: ReadonlyArray<unknown> }) =>
+      ["--system-prompt", "--append-system-prompt"].map((flag) => c.args.filter((a, i) => c.args[i - 1] === flag))
+    expect(slots(contribution(d))).toEqual([[{ generated: EMPTY_PROMPT_FILE }], [{ generated: EMPTY_PROMPT_FILE }]])
+    const withPrompt = contribution(d, { prompt: "PROFILE" })
+    expect(slots(withPrompt)).toEqual([[{ generated: EMPTY_PROMPT_FILE }], [{ generated: PROFILE_PROMPT_FILE }]])
+    expect(withPrompt.generated).toEqual([{ relative: EMPTY_PROMPT_FILE, content: "" }, { relative: PROFILE_PROMPT_FILE, content: "PROFILE" }])
+    expect(validGeneratedFiles(withPrompt.generated)).toBe(true)
+  })
+
+  test("no profile prompt: routes are unchanged (no prompt file, no isolated/sdk-host prompt flag)", async () => {
+    const w = world()
+    for (const route of [{}, { identity: "isolated" as const }]) {
+      const c = contribution(await describeWorld(w, route))
+      expect(c.args).not.toContain("--append-system-prompt")
+      expect(c.generated.map((g) => g.relative)).not.toContain(PROFILE_PROMPT_FILE)
+    }
   })
 })
