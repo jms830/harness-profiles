@@ -8,6 +8,10 @@ Language for curated harness profiles and their planned exposure in T3 Code. The
 A canonical, named hprof selection of skills and MCP servers for use with a native coding harness. A profile is harness-independent unless explicitly restricted.
 _Avoid_: Harness installation, provider account
 
+**Profile prompt**:
+A profile's own system prompt (`profiles.<id>.prompt`), appended to each harness's default context at launch; never a replacement for it.
+_Avoid_: System prompt override, persona file, developer instructions (the Codex channel that carries it)
+
 **Variant**:
 One of the two planned Pi routes for a profile in T3: ordinary Pi model selection or Pi using Claude Bridge. A variant is not a separate canonical profile.
 _Avoid_: Duplicate profile, separate sign-in

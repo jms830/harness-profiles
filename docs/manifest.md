@@ -71,7 +71,8 @@ Plans include intended references, native controls, root/settings/environment-na
     },
     "base": ["docs"]
   },
-  "profiles": { "dev": { "...": "v1 fields", "native": { "pi": { "identity": "isolated" } }, "mcp": { "add": ["search"], "exclude": [] } } }
+  "profiles": { "dev": { "...": "v1 fields", "native": { "pi": { "identity": "isolated" } }, "mcp": { "add": ["search"], "exclude": [] },
+                         "prompt": { "text": "You review changes for correctness first.", "codex": { "file": "/Users/me/prompts/dev-codex.md" } } } }
 }
 ```
 
@@ -93,6 +94,17 @@ Readiness gates launch: `missing` base `auth.json` → `PI_BASE_AUTH_MISSING`; u
 
 Plan IDs cover the identity description, private settings, generated SDK host and MCP module, and launch data, so any change requires a fresh plan (and for an applied view, `remove` then `apply`).
 
+### `prompt` (per profile)
+
+`profiles.<id>.prompt` gives a profile its own system prompt. It is **appended** to each harness's default context. It never replaces the harness's default prompt, tool guidance or safety instructions.
+
+- Shape: `{ "text" | "file", "pi"?, "claude"?, "codex"? }`. The shared value is exactly one of `text` (inline) or `file` (absolute path to a UTF-8 file). A harness value (`prompt.pi`, `prompt.claude`, `prompt.codex`) is also exactly one of `text`/`file`. For that harness it **replaces** the shared value (no merging). Set only harness values to give a prompt to some harnesses and not others.
+- Rules: nonempty, at most 60,000 Unicode characters, LF line endings (carriage returns are refused), no control characters other than newline and tab, well-formed Unicode. A file must be valid UTF-8 (a leading BOM is dropped), a regular file, and outside the state root. Violations fail with `MANIFEST_INVALID` (inline text) or `PLAN_PROMPT_INVALID`/`PLAN_PROMPT_UNREADABLE` (files, at plan time). Messages name the location and path, never the text.
+- Timing: the value is read when the plan is built, so its text is part of the plan id. Editing the text or the file needs a fresh plan; for an applied view, use `remove` then `apply`. Launch never reads the file.
+- Output: `hprof plan` prints only the source, path, character count, sha256 prefix and delivery (`plan.prompt` in `--json`). The text itself is in the plan's launch arguments (Claude Code, Codex) or a generation file (Pi), so it appears in `plan --json` and the private generation directory. **Do not put secrets in prompts.** There is no environment expansion.
+- Delivery: Pi gets `--append-system-prompt <generation>/hprof-profile-prompt.md`. Claude Code gets one inline `--append-system-prompt` (at most 100,000 UTF-8 bytes, else `CLAUDE_PROMPT_TOO_LARGE`). Codex gets the first part of the one `-c developer_instructions` overlay, before the skill references (at most 100,000 bytes once TOML-escaped, else `CODEX_PROMPT_TOO_LARGE`). OMP refuses a shared prompt (`OMP_PROMPT_UNSUPPORTED`); harness values for other harnesses keep OMP launchable. Antigravity and Hermes are not launchable and ignore it. Forwarded prompt flags combine with the profile prompt (see [adapters](adapters.md#forwarded-arguments)).
+- Version 1 manifests refuse the field. A `file` value is a machine-local [binding](#local-bindings-portable-grants) slot. The T3 Pi session host does not apply profile prompts yet.
+
 ## Claude shared sign-in and model-visible skills
 
 The v2 Claude adapter keeps the ordinary `CLAUDE_CONFIG_DIR` value (including leaving it unset) and uses generated `--settings`, empty `--setting-sources`, a profile-only plugin and strict MCP configuration. On qualified 2.1.333/2.1.337/2.1.339, `nativeContext.modelVisibleSkills` is `profile-only`: bundled skills/auto-memory are disabled through fixed native environment controls, known built-in plugins are disabled in generated settings, and `Skill(doctor)` is denied. Native selected skill commands remain functional; explicit user built-ins and mandatory managed policy remain native, so overall `selection` stays `degraded`. Older tested versions report `native-defaults` and retain the warning. The launcher preserves `USER` as well as the ordinary config-root decision: the Keychain account selector matters independently of the service name. Credentials are not copied; `--bare` and `--safe-mode` are not used.
@@ -101,7 +113,7 @@ The v2 Claude adapter keeps the ordinary `CLAUDE_CONFIG_DIR` value (including le
 
 ## Codex shared identity and reference context
 
-On tested Codex 0.171.0, the v2 contribution always sets `skills.include_instructions=false`, `skills.bundled.enabled=false` and `project_doc_max_bytes=0`. It supplies only selected canonical skill references through `developer_instructions`, preserving the existing file-store auth link and allowlisted model/provider overlays. `nativeContext.modelVisibleSkills` reports `profile-references` and `projectInstructions` reports `not-injected`. This suppresses automatic context, not explicit native skill invocation or trusted project MCP configuration; native discovery remains `degraded`. No new manifest fields, credential copies, source skill changes or base-config writes are introduced.
+On tested Codex 0.171.0, the v2 contribution always sets `skills.include_instructions=false`, `skills.bundled.enabled=false` and `project_doc_max_bytes=0`. It supplies only the profile prompt (when set) and selected canonical skill references through `developer_instructions`, preserving the existing file-store auth link and allowlisted model/provider overlays. `nativeContext.modelVisibleSkills` reports `profile-references` and `projectInstructions` reports `not-injected`. This suppresses automatic context, not explicit native skill invocation or trusted project MCP configuration; native discovery remains `degraded`. No new manifest fields, credential copies, source skill changes or base-config writes are introduced.
 
 ## Local bindings (portable grants)
 
@@ -119,7 +131,7 @@ A manifest can stay portable across machines: leave machine-local values out of 
 }
 ```
 
-- Allowed keys only: `stateRoot`, `sources.<id>.root/draftRoot`, `profiles.<id>.cwd` and per-profile native dirs, `targets.<agent>.executable/prefixArgs`, `native.{pi.baseAgentDir, pi.package, pi.providerModules.<id>, claude.configDir, codex.codexHome}`. Grants, base/add/exclude, MCP, versions or observed state are refused (`BINDINGS_INVALID`).
+- Allowed keys only: `stateRoot`, `sources.<id>.root/draftRoot`, `profiles.<id>.cwd`, per-profile native dirs and prompt files (`profiles.<id>.prompt.file`, `profiles.<id>.prompt.<pi|claude|codex>.file`), `targets.<agent>.executable/prefixArgs`, `native.{pi.baseAgentDir, pi.package, pi.providerModules.<id>, claude.configDir, codex.codexHome}`. Grants, base/add/exclude, MCP, versions or observed state are refused (`BINDINGS_INVALID`).
 - `host` must equal `HPROF_HOST` (else the machine hostname), or the command fails (`BINDINGS_WRONG_HOST`). A value set in both files is `BINDINGS_AMBIGUOUS`; a binding for an undeclared id is `BINDINGS_UNKNOWN_ID`; a required value set nowhere is `BINDINGS_MISSING`. All before any write or native start.
 - Values are merged before validation, so every path/containment/draft rule applies to the resolved paths. Plans then include `pathOrigins` (manifest vs `bindings:<file>#<host>`); manifests used without bindings keep identical plans.
 - Provider bindings are keyed by declared ID at the same manifest/profile scope; order does not resolve bindings. An unbound declaration blocks Pi (`blocked:provider-module-unbound`), but does not invalidate skill grants. The provider path and expected version are separate; provider config or credentials do not belong in bindings.

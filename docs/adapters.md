@@ -34,6 +34,20 @@ v1 manifests use this contract: every adapter uses a private native root (`PI_CO
 
 Everything after the first `--` that the harness accepts is forwarded unless its inventory refuses it. Each harness has one inventory, taken from its installed `--help` and parser, that classifies every native option and subcommand as **pass** (forwarded unchanged), **merge** (extends the profile for that run, e.g. Pi `--skill` or `-e <path>`; hprof says so on stderr) or **refuse** (undoes the profile boundary or redirects hprof's private native root, e.g. Pi `--session-dir`, `--api-key`, `pi install`). Refusals fail before any write and name what to do instead. Options the inventory doesn't list, such as ones a harness upgrade adds, are forwarded and named on stderr (`hprof: not in hprof's claude option list, forwarded unchecked: --new-flag …`); the harness itself rejects any it doesn't know. hprof doesn't know their arity, so it treats them as taking no separate value: the token after one is still checked, so a refused option or subcommand can't hide behind it (a value attached with `=` travels with the option). Claude's binary-only flags that touch settings, plugins, MCP, the environment or the transport (`--managed-settings`, `--sdk-url`, `--env`, …) are refused by name. Pi passes unknown options to Pi, which validates extension flags after extensions load. OMP's inventory is allowlist-only (no captured help), so its unlisted options are still refused.
 
+**Profile prompts and forwarded prompt flags.** A profile prompt is always delivered through an append channel, so no forwarded flag can displace it:
+
+| Harness | Forwarded flag | With a profile prompt |
+|---|---|---|
+| Pi | `--append-system-prompt` | Pi accumulates it after the profile prompt. |
+| Pi | `--system-prompt` | Replaces Pi's default preamble, tool list and rules only; the profile prompt stays (Pi's addendum section). |
+| Claude Code | `--append-system-prompt` | Merged into hprof's one argument: profile prompt, blank line, the caller's last value. |
+| Claude Code | `--append-system-prompt-file` | Passes through; Claude Code combines it natively (2.1.283 and later). |
+| Claude Code | `--system-prompt`, `--system-prompt-file` | Replace Claude Code's default prompt only; the profile append stays (probed on 2.1.346). |
+| Codex | `-c`/`--config developer_instructions=…` | Merged into the one overlay after the profile prompt and skill references (the caller's last value). |
+| OMP | any | A shared profile prompt refuses the launch (`OMP_PROMPT_UNSUPPORTED`). |
+
+Without a profile prompt, these flags behave as before. On Claude Code v2, a forwarded `--append-system-prompt` is then the only one and passes unchanged.
+
 Claude's `--dangerously-skip-permissions` passes. The named launch also accepts it before `--` (`hprof default claude --dangerously-skip-permissions`), and the v2 `native.claude.dangerouslySkipPermissions: true` default adds it to every Claude launch (a profile can set false).
 
 Inventories live in `src/launch/native-args/<agent>.ts`, registered in `inventories.ts`; each records the version it was taken from. Per-option classes and reasons are in those files, not here.
