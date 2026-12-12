@@ -20,7 +20,8 @@ export const assistantSkillCommand = Command.make("assistant-skill", {}, () => C
 export const redactPromptText = (value: unknown, keys: ReadonlyArray<string> = []): unknown => {
   if (Array.isArray(value)) return value.map((item) => redactPromptText(item, [...keys, "*"]))
   // File contents in previews (e.g. a change's before/after manifest text) are JSON strings: redact inside them.
-  if (typeof value === "string" && value.trimStart().startsWith("{") && value.includes('"prompt"')) {
+  // Parse rather than search: a key may be spelled with JSON escapes ("\u0070rompt").
+  if (typeof value === "string" && value.trimStart().startsWith("{")) {
     try {
       const parsed: unknown = JSON.parse(value)
       const redacted = redactPromptText(parsed)

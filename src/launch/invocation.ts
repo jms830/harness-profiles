@@ -122,7 +122,7 @@ export const checkExecutable = (executable: string, platform: NodeJS.Platform): 
     ))
     : Result.void
 
-/** Longest single argument Linux accepts (MAX_ARG_STRLEN 131072 bytes, terminating NUL included). */
+/** Longest single argument Linux accepts (MAX_ARG_STRLEN 131072 bytes, terminating NUL included); other platforms have no per-argument limit. */
 export const NATIVE_ARGUMENT_MAX_BYTES = 131_071
 
 /** Literal executable/argv/cwd for the native child; argv is never shell-joined. */
@@ -145,7 +145,7 @@ export const nativeInvocation = (
     const curated = [...leading, ...contribution.args, ...conditional]
     const merged = applyMerges(curated, forwarded, merges)
     // A merge joins hprof's text (e.g. a profile prompt) with the caller's: refuse a combined value the OS would reject at spawn.
-    const oversized = merged.curated.findIndex((arg, i) => arg !== curated[i] && Buffer.byteLength(arg, "utf8") > NATIVE_ARGUMENT_MAX_BYTES)
+    const oversized = platform !== "linux" ? -1 : merged.curated.findIndex((arg, i) => arg !== curated[i] && Buffer.byteLength(arg, "utf8") > NATIVE_ARGUMENT_MAX_BYTES)
     if (oversized !== -1) {
       const option = merged.curated[oversized - 1] ?? "argument"
       return Result.fail(launchError(

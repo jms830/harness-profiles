@@ -4,7 +4,7 @@ import { Effect, FileSystem } from "effect"
 import { isPlatformError } from "effect/PlatformError"
 import * as path from "node:path"
 import { fromPlatformError } from "../domain/errors.ts"
-import { applyBindings, validateBindings } from "../domain/bindings.ts"
+import { applyBindings, PROMPT_SLOTS, validateBindings } from "../domain/bindings.ts"
 import { AgentIds, loadManifest, validateManifestData, type AgentId, type Manifest } from "../domain/manifest.ts"
 import { capabilityFor, planProfile, viewContext } from "../domain/plan.ts"
 import { resolveProfile } from "../domain/skills.ts"
@@ -74,6 +74,18 @@ export const previewConfiguration = Effect.fnUntraced(function*(file: string, pr
     // Removing a declaration also removes its local-only slots; never leave dangling bindings.
     const next = structuredClone(local.data)
     for (const id of Object.keys(next.profiles ?? {})) if (!Object.hasOwn(input.profiles ?? {}, id)) delete next.profiles[id]
+    // A prompt file stays bound only while the proposal still declares it bound elsewhere (null).
+    for (const [id, profile] of Object.entries(next.profiles ?? {}) as Array<[string, any]>) {
+      if (profile?.prompt === undefined) continue
+      const declared = (input.profiles as any)[id]?.prompt
+      for (const slot of PROMPT_SLOTS) {
+        const holder = slot.slice(0, -1).reduce<any>((node, key) => node?.[key], profile.prompt)
+        const wanted = slot.reduce<any>((node, key) => (node && typeof node === "object" ? node[key] : undefined), declared)
+        if (holder && typeof holder === "object" && holder.file !== undefined && wanted !== null) delete holder.file
+      }
+      for (const harness of ["pi", "claude", "codex"]) if (profile.prompt[harness] && Object.keys(profile.prompt[harness]).length === 0) delete profile.prompt[harness]
+      if (Object.keys(profile.prompt).length === 0) delete profile.prompt
+    }
     const binding = yield* Effect.fromResult(validateBindings(next))
     const resolved = yield* Effect.fromResult(applyBindings(input, binding, `bindings:${original.bindings.file}#${original.bindings.host}`))
     input = resolved.data

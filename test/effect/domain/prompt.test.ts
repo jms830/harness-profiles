@@ -6,7 +6,9 @@ import { Effect, Result } from "effect"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { applyBindings, manifestOrigins, splitManifest } from "../../../src/domain/bindings.ts"
+import { applyBindings, manifestOrigins, SelectedBindings, splitManifest } from "../../../src/domain/bindings.ts"
+import { previewConfiguration } from "../../../src/workspace/configure.ts"
+import { nativeInvocation } from "../../../src/launch/invocation.ts"
 import { redactPromptText } from "../../../src/cli/workspace.ts"
 import { validatePortable } from "../../../src/workspace/portable.ts"
 import { loadManifest, validateManifestData } from "../../../src/domain/manifest.ts"
@@ -125,6 +127,46 @@ describe("profile prompt manifest surface", () => {
     expect(text).not.toContain("PROFILE-PROMPT-MARKER")
     expect(text).toContain("<prompt text: ")
     expect(redactPromptText("{ not json \"prompt\"")).toBe("{ not json \"prompt\"")
+    // A key spelled with JSON escapes is still a prompt.
+    const escaped = `{"profiles":{"dev":{"\\u0070rompt":{"text":"${MARKER}"}}}}`
+    expect(JSON.parse(escaped).profiles.dev.prompt.text).toBe(MARKER)
+    expect(JSON.stringify(redactPromptText({ before: escaped }))).not.toContain("PROFILE-PROMPT-MARKER")
+  })
+
+  test("configure drops a bound prompt file the proposal no longer declares (removed or replaced inline)", async () => {
+    const f = v2({ file: null })
+    const promptFile = path.join(f.root, "prompt.md")
+    fs.writeFileSync(promptFile, `${MARKER}\n`)
+    const bindingsFile = path.join(f.root, "host.local.json")
+    fs.writeFileSync(bindingsFile, JSON.stringify({ version: 1, host: "h", profiles: { dev: { prompt: { file: promptFile } } } }))
+    const choice = { file: bindingsFile, selectedBy: "flag" as const, host: { label: "h", selectedBy: "env:HPROF_HOST" as const } }
+    const previewWith = async (prompt: unknown) => {
+      const data = structuredClone(f.data)
+      if (prompt === undefined) delete data.profiles.dev.prompt
+      else data.profiles.dev.prompt = prompt
+      const file = path.join(f.root, `proposal-${Math.random().toString(36).slice(2)}.json`)
+      fs.writeFileSync(file, JSON.stringify(data))
+      const program = previewConfiguration(f.file, file).pipe(Effect.provideService(SelectedBindings, choice))
+      return Effect.runPromise(program.pipe(Effect.provide(BunServices.layer)) as Effect.Effect<any>)
+    }
+    const removed = await previewWith(undefined)
+    expect(removed.profiles.find((p: any) => p.id === "dev").action).toBe("edit")
+    expect(JSON.parse(removed.changes.find((c: any) => c.file === bindingsFile).after).profiles.dev).toEqual({})
+    const inline = await previewWith({ text: MARKER })
+    expect(inline.profiles.find((p: any) => p.id === "dev").action).toBe("edit")
+    // Still declared as bound: the binding stays.
+    const kept = await previewWith({ file: null })
+    expect(kept.changes.some((c: any) => c.file === bindingsFile)).toBe(false)
+  })
+
+  test("the merged-argument cap applies only on Linux (macOS and Windows have no per-argument limit)", async () => {
+    const f = v2(undefined)
+    const plan = { agent: "claude" as const, executable: "claude", prefixArgs: [], cwd: f.root, privateRoot: f.root, selected: [], environment: {} }
+    const contribution = { env: {}, envNames: [], args: [], generated: [], readiness: { ok: true }, replaceBaseArgs: { executable: "claude", prefixArgs: [], args: ["--append-system-prompt", "p".repeat(100_000)] } }
+    const forwarded = ["--append-system-prompt", "u".repeat(35_000)]
+    const linux = nativeInvocation(plan, "/gen", forwarded, "linux", contribution)
+    expect(Result.isFailure(linux) && linux.failure.code).toBe("LAUNCH_ARGUMENT_TOO_LARGE")
+    expect(Result.isSuccess(nativeInvocation(plan, "/gen", forwarded, "darwin", contribution))).toBe(true)
   })
 })
 
