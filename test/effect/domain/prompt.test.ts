@@ -109,6 +109,21 @@ describe("profile prompt planning", () => {
     expect(edited.id).not.toBe(first.id)
   })
 
+  test("OMP: a shared prompt refuses the launch (typed); a prompt set only for other harnesses does not", async () => {
+    const withOmp = (prompt: unknown) => {
+      const f = v2(prompt)
+      f.data.targets.omp = { executable: path.join(f.root, "no-such-omp"), env: [] }
+      f.save()
+      return f
+    }
+    const shared = await plan(withOmp({ text: MARKER }).file, "omp")
+    expect(shared.launch).toMatchObject({ refused: { code: "OMP_PROMPT_UNSUPPORTED" } })
+    expect(shared.prompt!.delivery).toContain("OMP_PROMPT_UNSUPPORTED")
+    const others = await plan(withOmp({ pi: { text: MARKER }, claude: { text: MARKER } }).file, "omp")
+    expect(others.prompt).toBeUndefined()
+    expect(others.launch && "refused" in others.launch ? others.launch.refused.code : "launch").not.toBe("OMP_PROMPT_UNSUPPORTED")
+  })
+
   test("a file is read at plan time: BOM dropped, edits change the plan id, the path is reported", async () => {
     const f = v2(undefined)
     const file = path.join(f.root, "prompt.md")

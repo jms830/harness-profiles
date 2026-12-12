@@ -34,6 +34,9 @@ describe("OMP context", () => {
     }
     expect(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }).version.status).toBe("tested")
     expect(refused({ grants, mcpRequested: ["docs"], version: "19.4.1" })).toBe("OMP_MCP_UNSUPPORTED")
+    expect(refused({ grants, mcpRequested: [], promptRequested: true, version: "19.4.1" })).toBe("OMP_PROMPT_UNSUPPORTED")
+    expect(refused({ grants, mcpRequested: [], promptRequested: false, version: "19.4.1" })).toBe("ready")
+    expect(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }).limitations).toContainEqual(expect.stringContaining("Profile prompts are refused for OMP"))
     expect(refused({ grants: [...grants, { name: "alpha", id: "alpha2", path: "/other/alpha" }], mcpRequested: [], version: "19.4.1" })).toBe("OMP_GRANT_NAME_DUPLICATE")
   })
 

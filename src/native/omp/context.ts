@@ -24,7 +24,8 @@
  *   `skill:`-prefixed commands from other sources are not skills (observed).
  *
  * Not curated here (stated, not claimed): extensions, MCP, rules, context
- * files, hidden-skill prompt semantics, direct file reads.
+ * files, hidden-skill prompt semantics, direct file reads. Profile system
+ * prompts are refused (OMP_PROMPT_UNSUPPORTED): no verified prompt channel.
  */
 import { Effect, Result, Schema } from "effect"
 import { execFile } from "node:child_process"
@@ -56,7 +57,7 @@ export const OmpContextPolicy = Schema.Struct({
 }).annotate({ message: "OMP native context: expected object" })
 export type OmpContextPolicy = typeof OmpContextPolicy.Type
 
-export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED"])
+export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_PROMPT_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED"])
 export class OmpContextError extends Schema.TaggedError<OmpContextError>()("OmpContextError", {
   code: OmpContextCode,
   message: Schema.String
@@ -94,6 +95,7 @@ const LIMITS = [
   "Skills: native exact-name allowlist (--skills) over OMP's own discovery plus a per-invocation custom directory holding only the granted canonical bundles; ungranted and shadowed copies are not listed (observed 19.4.1). Hidden (hide/disable-model-invocation) granted skills are still offered as commands.",
   "Grants are qualified at launch with `omp skill list` in the same context: a granted name that OMP would not load (ignoredSkills, disabled skill:<name>, skills.enabled=false) or would resolve to a non-canonical copy refuses the launch.",
   "Not curated: extensions, MCP servers, rules, context files and direct file reads remain OMP's ordinary behaviour; requested MCP selection is refused for OMP.",
+  "Profile prompts are refused for OMP (no verified prompt channel); set the prompt per harness (prompt.pi, prompt.claude, prompt.codex) to keep OMP launchable.",
   "Tested on OMP 19.4.1 (darwin-arm64, published package matching tag v19.4.1) and on 19.4.8 and 19.4.9 (linux-x64, installed binary); other versions are launched but unverified. By-name loading under the filter was measured on Linux x86_64 at 19.4.8 and 19.4.9 (a filtered-out skill:// read is refused); it is not covered by the test suite because it needs a model request."
 ]
 
@@ -102,6 +104,8 @@ const blocked = (reason: string): Readiness => `blocked:${reason}`
 export const describeOmpContext = (input: {
   readonly grants: ReadonlyArray<OmpGrant>
   readonly mcpRequested: ReadonlyArray<string>
+  /** A profile prompt applies to OMP. */
+  readonly promptRequested?: boolean
   readonly version: string | null
 }): OmpContextDescription => {
   const names = input.grants.map((g) => g.name)
@@ -110,6 +114,7 @@ export const describeOmpContext = (input: {
   const versionNote = untestedVersionNote("OMP", input.version, TESTED_OMP_VERSIONS)
   const gates: ReadonlyArray<Readiness> = [
     input.mcpRequested.length > 0 ? blocked("omp-mcp-unsupported") : "ready",
+    input.promptRequested === true ? blocked("omp-prompt-unsupported") : "ready",
     duplicate !== undefined ? blocked("omp-grant-name-duplicate") : "ready"
   ]
   return {
@@ -150,6 +155,8 @@ export const ompLaunchContribution = (
       })
     case "blocked:omp-mcp-unsupported":
       return Result.fail(new OmpContextError({ code: "OMP_MCP_UNSUPPORTED", message: "MCP selection is not qualified for OMP; remove the profile's MCP servers for omp or use another harness" }))
+    case "blocked:omp-prompt-unsupported":
+      return Result.fail(new OmpContextError({ code: "OMP_PROMPT_UNSUPPORTED", message: "OMP has no verified system prompt channel; move the profile's shared prompt to prompt.pi/prompt.claude/prompt.codex or use another harness" }))
     case "blocked:omp-grant-name-duplicate":
       return Result.fail(new OmpContextError({ code: "OMP_GRANT_NAME_DUPLICATE", message: "two granted bundles share one skill name; OMP filters by name, so choose one explicitly" }))
     default:
