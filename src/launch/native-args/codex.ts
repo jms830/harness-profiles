@@ -50,7 +50,7 @@ export const codexConfigOverride = (override: string): ValueVerdict => {
   if (refused !== undefined) return { class: "refuse", reason: refused }
   if (seg0 === "developer_instructions") {
     return dot === -1
-      ? { class: "merge", rule: "codex-developer-instructions", reason: "combined with the profile's skill references (hprof's text first)" }
+      ? { class: "merge", rule: "codex-developer-instructions", reason: "combined with the profile's prompt and skill references (hprof's text first)" }
       : { class: "refuse", reason: "developer_instructions is a string; write -c developer_instructions=<text>" }
   }
   // Later quoted segments would be a parser differential (Codex treats quotes as part of the name).
