@@ -25,7 +25,8 @@ import {
   isAbsoluteWithoutTraversal,
   isIdentifier,
   isSafeBindingPath,
-  isSingleLineText
+  isSingleLineText,
+  promptTextIssue
 } from "./paths.ts"
 
 const filter = <T>(predicate: (value: T) => boolean, message: string) =>
@@ -98,6 +99,43 @@ export const NativePolicy = object("native", {
 })
 export type NativePolicy = typeof NativePolicy.Type
 
+const PromptText = (label: string) =>
+  Schema.String.annotate({ message: `${label}: expected text` }).check(
+    Schema.makeFilter((value: string) => {
+      const issue = promptTextIssue(value)
+      return issue === null || `${label}: ${issue}`
+    })
+  )
+
+const exactlyOneSource = (label: string) =>
+  Schema.makeFilter((leaf: { readonly text?: string; readonly file?: string }) =>
+    (leaf.text === undefined) !== (leaf.file === undefined) || `${label}: set exactly one of text or file`
+  )
+
+/** One prompt value: inline text or an absolute UTF-8 file read at plan time. */
+export const PromptLeaf = (label: string) =>
+  object(label, {
+    text: Schema.optionalKey(PromptText(`${label}.text`)),
+    file: Schema.optionalKey(AbsolutePath(`${label}.file`))
+  }).check(exactlyOneSource(label))
+
+/**
+ * v2 `profiles.<id>.prompt`: a shared value and/or per-harness values. A harness value
+ * replaces the shared one for that harness (no merging). Delivered append-only.
+ */
+export const PromptSpec = object("prompt", {
+  text: Schema.optionalKey(PromptText("prompt.text")),
+  file: Schema.optionalKey(AbsolutePath("prompt.file")),
+  pi: Schema.optionalKey(PromptLeaf("prompt.pi")),
+  claude: Schema.optionalKey(PromptLeaf("prompt.claude")),
+  codex: Schema.optionalKey(PromptLeaf("prompt.codex"))
+}).check(Schema.makeFilter((spec) =>
+  spec.text !== undefined && spec.file !== undefined
+    ? "prompt: set at most one of text or file"
+    : Object.keys(spec).length > 0 || "prompt: expected text, file or a harness value"
+))
+export type PromptSpec = typeof PromptSpec.Type
+
 export const Profile = object("profile", {
   purpose: Text("purpose"),
   cwd: Schema.Union([AbsolutePath("cwd"), Schema.Literal(".")]),
@@ -118,6 +156,8 @@ export const Profile = object("profile", {
   mcp: Schema.optionalKey(McpProfileSelection),
   /** v2: per-profile native-context policy overrides. */
   native: Schema.optionalKey(NativePolicy),
+  /** v2: the profile's system prompt, appended to each harness's default context. */
+  prompt: Schema.optionalKey(PromptSpec),
   /** v2: source whose draftRoot is this profile's (advisory) authoring destination. */
   authoring: Schema.optionalKey(object("authoring", { source: Schema.String.annotate({ message: "authoring.source: expected source id" }) }))
 })
@@ -185,7 +225,7 @@ export const ManifestData = object("manifest", {
     ? [
       ...(["mcp", "native"] as const).filter((key) => data[key] !== undefined).map((key) => ({ path: [key], issue: "requires manifest version 2" })),
       ...Object.entries(data.profiles).flatMap(([id, profile]) => [
-        ...(["mcp", "native", "authoring"] as const).filter((key) => profile[key] !== undefined)
+        ...(["mcp", "native", "authoring", "prompt"] as const).filter((key) => profile[key] !== undefined)
           .map((key) => ({ path: ["profiles", id, key], issue: "requires manifest version 2" })),
         ...(["claude", "codex"] as const).filter((key) => profile.settings?.[key] !== undefined)
           .map((key) => ({ path: ["profiles", id, "settings", key], issue: "requires manifest version 2" }))

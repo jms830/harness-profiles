@@ -9,6 +9,22 @@ export const isIdentifier = (value: unknown): value is string =>
 /** Nonempty after trimming and free of C0 control characters. */
 export const isSingleLineText = (value: string): boolean => value.trim() !== "" && !/[\x00-\x1f]/.test(value)
 
+/** Profile prompt text cap, in Unicode code points. */
+export const PROMPT_MAX_CHARACTERS = 60_000
+
+/**
+ * Value-safe rule a profile prompt text breaks, or null when it is usable: nonempty after
+ * trimming, at most {@link PROMPT_MAX_CHARACTERS} code points, LF and tab as the only C0
+ * characters (CR is refused: use LF line endings) and well-formed Unicode (no lone surrogates).
+ */
+export const promptTextIssue = (value: string): string | null =>
+  value.trim() === "" ? "expected nonempty text"
+    : /\r/.test(value) ? "carriage returns are not allowed (use LF line endings)"
+    : /[\x00-\x08\x0b-\x1f]/.test(value) ? "control characters other than newline and tab are not allowed"
+    : /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value) ? "expected well-formed Unicode text"
+    : Array.from(value).length > PROMPT_MAX_CHARACTERS ? `longer than ${PROMPT_MAX_CHARACTERS} characters`
+    : null
+
 /** Absolute host path with no `..` segment (either separator). */
 export const isAbsoluteWithoutTraversal = (value: string): boolean =>
   path.isAbsolute(value) && !value.split(/[\\/]/).includes("..")

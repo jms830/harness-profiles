@@ -4,7 +4,7 @@
  * The grant manifest stays the single logical authority (sources, bindings,
  * base/profiles/add/exclude, MCP, native policy). A local bindings file maps
  * logical ids to machine-local values only — state root, source roots,
- * profile working directories, native base dirs/package paths and target
+ * profile working directories and prompt files, native base dirs/package paths and target
  * executables — and carries a host label. It cannot carry grants, selections,
  * versions or observed state (strict schema).
  *
@@ -49,6 +49,14 @@ const NativeLocal = strict({
   codex: Schema.optionalKey(strict({ codexHome: Schema.optionalKey(Local) }))
 })
 
+const PromptFileLocal = strict({ file: Schema.optionalKey(Local) })
+const PromptLocal = strict({
+  file: Schema.optionalKey(Local),
+  pi: Schema.optionalKey(PromptFileLocal),
+  claude: Schema.optionalKey(PromptFileLocal),
+  codex: Schema.optionalKey(PromptFileLocal)
+})
+
 export const LocalBindings = strict({
   version: Schema.Literal(1).annotate({ message: "bindings version must be 1" }),
   host: Schema.String.annotate({ message: "bindings host: expected a nonempty label" }).check(
@@ -56,7 +64,7 @@ export const LocalBindings = strict({
   ),
   stateRoot: Schema.optionalKey(Local),
   sources: Schema.optionalKey(Schema.Record(Schema.String, strict({ root: Schema.optionalKey(Local), draftRoot: Schema.optionalKey(Local) }))),
-  profiles: Schema.optionalKey(Schema.Record(Schema.String, strict({ cwd: Schema.optionalKey(Local), native: Schema.optionalKey(NativeLocal) }))),
+  profiles: Schema.optionalKey(Schema.Record(Schema.String, strict({ cwd: Schema.optionalKey(Local), native: Schema.optionalKey(NativeLocal), prompt: Schema.optionalKey(PromptLocal) }))),
   targets: Schema.optionalKey(Schema.Record(Schema.String, strict({
     executable: Schema.optionalKey(Local),
     prefixArgs: Schema.optionalKey(Schema.Array(Schema.String).annotate({ message: `${LOCAL_ONLY}: prefixArgs must be literal strings` }))
@@ -104,6 +112,8 @@ export const pointer = (segments: ReadonlyArray<string>): string =>
 
 /** Bindable machine-local slots relative to a manifest object (`*` = any declared id). */
 const NATIVE_SLOTS: ReadonlyArray<ReadonlyArray<string>> = [["pi", "baseAgentDir"], ["pi", "package"], ["claude", "configDir"], ["codex", "codexHome"]]
+/** Profile prompt file slots relative to `profiles.<id>.prompt`. */
+const PROMPT_SLOTS: ReadonlyArray<ReadonlyArray<string>> = [["file"], ["pi", "file"], ["claude", "file"], ["codex", "file"]]
 
 const at = (root: unknown, segments: ReadonlyArray<string>): unknown =>
   segments.reduce<unknown>((node, key) => (isObject(node) && Object.hasOwn(node, key) ? node[key] : undefined), root)
@@ -127,6 +137,7 @@ const presentSlots = (data: Json): Array<ReadonlyArray<string>> => {
     // A user-wide profile's current-directory marker is portable intent, not a local binding.
     if (at(data, ["profiles", id, "cwd"]) !== ".") consider(["profiles", id, "cwd"])
     for (const slot of NATIVE_SLOTS) consider(["profiles", id, "native", ...slot])
+    for (const slot of PROMPT_SLOTS) consider(["profiles", id, "prompt", ...slot])
   }
   for (const id of Object.keys(isObject(data.targets) ? data.targets : {})) for (const key of ["executable", "prefixArgs"]) consider(["targets", id, key])
   for (const slot of NATIVE_SLOTS) consider(["native", ...slot])
@@ -157,6 +168,10 @@ const assignments = (bindings: LocalBindings): Array<readonly [ReadonlyArray<str
   for (const [id, profile] of Object.entries(bindings.profiles ?? {})) {
     if (profile.cwd !== undefined) out.push([["profiles", id, "cwd"], profile.cwd])
     native(["profiles", id, "native"], profile.native)
+    for (const slot of PROMPT_SLOTS) {
+      const leaf = at(profile.prompt, slot)
+      if (leaf !== undefined) out.push([["profiles", id, "prompt", ...slot], leaf])
+    }
   }
   for (const [id, target] of Object.entries(bindings.targets ?? {})) {
     for (const key of ["executable", "prefixArgs"] as const) if (target[key] !== undefined) out.push([["targets", id, key], target[key]])

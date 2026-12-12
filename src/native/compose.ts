@@ -154,6 +154,8 @@ export interface PiCompositionInput {
   readonly preferences: PiProfilePreferences & { readonly quietStartup?: boolean | "header" }
   /** `caller`: selected stdio MCP servers stay in the caller-owned process group (T3 session host only). */
   readonly mcpProcessGroup?: "caller"
+  /** Resolved profile prompt text (domain/prompt.ts), appended to Pi's default prompt. */
+  readonly prompt?: string
 }
 
 /** Inspect the native context (entry kinds and allowlisted keys only) and compose plan data. */
@@ -236,6 +238,8 @@ export interface ClaudeCompositionInput {
   readonly target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> }
   readonly preferences: ClaudePreferences
   readonly mcp: ReadonlyArray<SelectedMcpServer>
+  /** Resolved profile prompt text (domain/prompt.ts), appended to Claude Code's default prompt. */
+  readonly prompt?: string
 }
 
 export const composeClaude = Effect.fnUntraced(function*(input: ClaudeCompositionInput) {
@@ -284,6 +288,8 @@ export interface CodexCompositionInput {
   readonly skills: ReadonlyArray<{ readonly id: string; readonly path: string }>
   readonly preferences: CodexPreferences
   readonly mcp: ReadonlyArray<SelectedMcpServer>
+  /** Resolved profile prompt text (domain/prompt.ts), first in the developer_instructions overlay. */
+  readonly prompt?: string
 }
 
 /** Codex MCP in a private CODEX_HOME: overlays only (no user config to ignore), interactive and exec. */
@@ -334,6 +340,8 @@ export const composeOmp = Effect.fnUntraced(function*(input: {
   readonly target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> }
   readonly grants: ReadonlyArray<OmpGrant>
   readonly mcp: ReadonlyArray<SelectedMcpServer>
+  /** A profile prompt applies to OMP (refused: no verified prompt channel). */
+  readonly promptRequested?: boolean
 }) {
   const versions = yield* NativeVersion
   const version = yield* versions.read(input.target.executable, input.target.prefixArgs)

@@ -9,6 +9,7 @@ import * as path from "node:path"
 import { fromPlatformError, PlanError, SelectionError } from "./errors.ts"
 import type { AgentId, Manifest } from "./manifest.ts"
 import { digest, inside, isIdentifier } from "./paths.ts"
+import { type PromptDescription, resolvePrompt } from "./prompt.ts"
 import { resolveProfile, type SelectedSkill } from "./skills.ts"
 import type { ClaudeContextDescription } from "../native/claude/context.ts"
 import { renderClaudeMcpConfig } from "../native/claude/mcp.ts"
@@ -143,14 +144,15 @@ export const capabilityFor = (version: 1 | 2, agent: AgentId): Capability =>
   version === 2 && agent === "omp" ? ompV2Capability
     : version === 2 && agent === "pi" ? piV2Capability : capabilities[agent]
 
-const piV2Controls = (route: string | undefined): ReadonlyArray<string> =>
+const piV2Controls = (route: string | undefined, prompt: boolean): ReadonlyArray<string> =>
   route === "sdk-host"
     ? [
       "generated SDK host (node <generation>/hprof-pi-host.mjs) on the installed Pi package",
       "PI_CODING_AGENT_DIR = private root (immutable settings.json, mutable pi-runtime/settings.json, sessions, trust, MCP auth)",
       "ModelRuntime on base auth.json/models.json/models-store.json (lexical paths and Pi file locks)",
       "resource loader: noSkills + the generation's skills, noExtensions + declared provider modules and the selected-MCP module, noPromptTemplates, noThemes, noContextFiles",
-      "project trust from the private trust store only"
+      "project trust from the private trust store only",
+      ...(prompt ? ["--append-system-prompt <generation>/hprof-profile-prompt.md (profile prompt)"] : [])
     ]
     : route === "base-agent-dir"
     ? [
@@ -159,26 +161,29 @@ const piV2Controls = (route: string | undefined): ReadonlyArray<string> =>
       "--no-extensions + -e declared provider modules / the selected-MCP module",
       "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
       "--session-dir <private root>/sessions",
-      "--system-prompt/--append-system-prompt <generated empty file>"
+      ...(prompt
+        ? ["--system-prompt <generated empty file>", "--append-system-prompt <generation>/hprof-profile-prompt.md (profile prompt)"]
+        : ["--system-prompt/--append-system-prompt <generated empty file>"])
     ]
     : route === "isolated"
     ? [
       "PI_CODING_AGENT_DIR = private root (fresh identity)",
       "--no-skills + explicit --skill paths",
       "--no-extensions + -e declared provider modules / the selected-MCP module",
-      "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"
+      "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
+      ...(prompt ? ["--append-system-prompt <generation>/hprof-profile-prompt.md (profile prompt)"] : [])
     ]
     : ["refused: per-file auth links (native lock identity)"]
 
-const nativeControls = (agent: AgentId, v2: boolean, piRoute?: string): ReadonlyArray<string> =>
+const nativeControls = (agent: AgentId, v2: boolean, piRoute?: string, prompt = false): ReadonlyArray<string> =>
   v2 && agent === "pi"
-    ? piV2Controls(piRoute)
+    ? piV2Controls(piRoute, prompt)
     : v2 && agent === "claude"
-    ? ["CLAUDE_CONFIG_DIR exactly as ordinary sessions (shared) or the private root (isolated)", "--setting-sources ''", "--settings <generation/settings.json>", "--plugin-dir <generation> (skills/<id> links, .claude-plugin/plugin.json)", "--mcp-config <generated> --strict-mcp-config"]
+    ? ["CLAUDE_CONFIG_DIR exactly as ordinary sessions (shared) or the private root (isolated)", "--setting-sources ''", "--settings <generation/settings.json>", "--plugin-dir <generation> (skills/<id> links, .claude-plugin/plugin.json)", ...(prompt ? ["--append-system-prompt <profile prompt>"] : []), "--mcp-config <generated> --strict-mcp-config"]
     : v2 && agent === "omp"
     ? ["ordinary OMP context (no --profile/--alias)", "--config <generation>/hprof-omp.yml (skills.customDirectories = the generation's granted links)", "--skills=<granted names> (or --no-skills when none)", "launch-time qualification: omp skill list"]
     : v2 && agent === "codex"
-    ? ["private CODEX_HOME", "owned auth.json link to the base (shared, file store only)", "-c overlays: cli_auth_credentials_store, model/provider preferences, developer_instructions skill references, mcp_servers"]
+    ? ["private CODEX_HOME", "owned auth.json link to the base (shared, file store only)", `-c overlays: cli_auth_credentials_store, model/provider preferences, developer_instructions ${prompt ? "profile prompt then skill references" : "skill references"}, mcp_servers`]
     : agent === "pi"
     ? ["explicit --skill paths", "--no-skills", "--no-extensions", "--no-mcp", "--no-approve", "--no-context-files", "--no-prompt-templates", "--no-themes"]
     : agent === "claude"
@@ -216,6 +221,8 @@ export interface Plan {
   readonly launch?: NativeLaunch | { readonly refused: { readonly code: string; readonly message: string } }
   /** Manifest v2: identity/route and MCP limitations the operator must know. */
   readonly limitations?: ReadonlyArray<string>
+  /** Manifest v2, only when a profile prompt applies to this harness: value-safe facts and how it is delivered (text is in `generated`/`launch`). */
+  readonly prompt?: PlanPrompt
   /**
    * Only when local bindings were used: origin of every machine-local value
    * (JSON pointer → `manifest` or `bindings:<file>#<host>`). Absent otherwise,
@@ -225,6 +232,17 @@ export interface Plan {
   readonly nativeContext: NativeContextDescription | PiContextDescription | ClaudeContextDescription | CodexContextDescription | OmpContextDescription
   /** sha256 of every field above, in this order. */
   readonly id: string
+}
+
+export interface PlanPrompt extends PromptDescription {
+  readonly delivery: string
+}
+
+const PROMPT_DELIVERY: Readonly<Partial<Record<AgentId, string>>> = {
+  pi: "--append-system-prompt <generation>/hprof-profile-prompt.md, after Pi's default prompt",
+  claude: "--append-system-prompt (inline argument), after Claude Code's default prompt",
+  codex: "-c developer_instructions: the profile prompt, then the skill references",
+  omp: "refused (OMP_PROMPT_UNSUPPORTED): OMP has no verified prompt channel"
 }
 
 export interface McpPlan {
@@ -252,6 +270,9 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
     : undefined
   const cwdInfo = yield* fs.stat(selection.cwd).pipe(Effect.mapError(fromPlatformError))
   if (cwdInfo.type !== "Directory") return yield* planError("PLAN_CWD_INVALID", "profile cwd must be a local directory")
+  const prompt = manifest.data.version === 2 && PROMPT_DELIVERY[agent] !== undefined
+    ? yield* resolvePrompt(manifest.data.profiles[profileId]!.prompt, agent, context.stateRoot)
+    : undefined
   const pi = manifest.data.version === 2 && agent === "pi"
     ? yield* composePi({
       profileId,
@@ -261,7 +282,8 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
       target: { executable: target.executable, prefixArgs: target.prefixArgs ?? [] },
       skills: selection.selected.map((skill) => skill.id),
       mcp: mcpSelected ?? [],
-      preferences: manifest.data.profiles[profileId]!.settings?.pi ?? {}
+      preferences: manifest.data.profiles[profileId]!.settings?.pi ?? {},
+      ...(prompt ? { prompt: prompt.text } : {})
     })
     : undefined
   const profile = manifest.data.profiles[profileId]!
@@ -273,7 +295,8 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
       privateRoot: context.privateRoot,
       target: { executable: target.executable, prefixArgs: target.prefixArgs ?? [] },
       preferences: profile.settings?.claude ?? {},
-      mcp: mcpSelected ?? []
+      mcp: mcpSelected ?? [],
+      ...(prompt ? { prompt: prompt.text } : {})
     })
     : undefined
   const codex = manifest.data.version === 2 && agent === "codex"
@@ -284,14 +307,16 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
       target: { executable: target.executable, prefixArgs: target.prefixArgs ?? [] },
       skills: selection.selected.map((skill) => ({ id: skill.id, path: skill.path })),
       preferences: profile.settings?.codex ?? {},
-      mcp: mcpSelected ?? []
+      mcp: mcpSelected ?? [],
+      ...(prompt ? { prompt: prompt.text } : {})
     })
     : undefined
   const omp = manifest.data.version === 2 && agent === "omp" && mode !== "describe"
     ? yield* composeOmp({
       target: { executable: target.executable, prefixArgs: target.prefixArgs ?? [] },
       grants: selection.selected.map((skill) => ({ name: skill.name, id: skill.id, path: skill.path })),
-      mcp: mcpSelected ?? []
+      mcp: mcpSelected ?? [],
+      promptRequested: prompt !== undefined
     })
     : undefined
   const composed = pi ?? claude ?? codex ?? omp
@@ -318,7 +343,7 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
     prefixArgs: target.prefixArgs ?? [],
     selected: selection.selected,
     settings,
-    nativeControls: nativeControls(agent, manifest.data.version === 2, pi?.nativeContext.route),
+    nativeControls: nativeControls(agent, manifest.data.version === 2, pi?.nativeContext.route, prompt !== undefined),
     environment: {
       policy: "minimal-platform-plus-explicit-names",
       inheritedNames: target.env,
@@ -363,6 +388,7 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
         } satisfies McpPlan
     }),
     ...(composed ? { generated: composed.generated, launch: composed.launch, limitations: composed.limitations } : {}),
+    ...(prompt ? { prompt: { ...prompt.description, delivery: PROMPT_DELIVERY[agent]! } } : {}),
     ...(codex && codex.nativeLinks.length > 0 ? { nativeLinks: codex.nativeLinks } : {}),
     ...(manifest.bindings !== undefined && manifest.origins !== undefined ? { pathOrigins: manifest.origins } : {}),
     nativeContext: composed ? composed.nativeContext : unresolvedNativeContext
