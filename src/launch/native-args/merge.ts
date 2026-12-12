@@ -5,7 +5,7 @@
  * (Pi `--skill`, Claude `--plugin-dir`, ...) need no rule: forwarding them is
  * the merge. Pi `--no-mcp` is applied through `conditionalArgs`.
  */
-import { tomlString } from "../../native/codex/mcp.ts"
+import { tomlStringLossy } from "../../native/codex/mcp.ts"
 import type { MergeUse } from "./check.ts"
 
 export interface MergedArgs {
@@ -44,7 +44,7 @@ const lastValue = (uses: ReadonlyArray<MergeUse>): string => {
   return values[values.length - 1]!
 }
 
-/** Codex `-c developer_instructions=…`: hprof's skill references first, then the caller's text, in one override. */
+/** Codex `-c developer_instructions=…`: hprof's text (profile prompt, skill references) first, then the caller's, in one override. */
 const codexDeveloperInstructions: Rule = (curated, uses) => {
   const at = curated.findIndex((arg, i) => i > 0 && curated[i - 1] === "-c" && DEVELOPER_INSTRUCTIONS.test(arg))
   if (at === -1) return { curated, consumed: [] }
@@ -52,7 +52,8 @@ const codexDeveloperInstructions: Rule = (curated, uses) => {
   const last = lastValue(uses)
   const combined = `${tomlText(curated[at]!.slice(curated[at]!.indexOf("=") + 1))}${SEPARATOR}${tomlText(last.slice(last.indexOf("=") + 1))}`
   const next = [...curated]
-  next[at] = `developer_instructions=${tomlString(combined) ?? JSON.stringify(combined)}`
+  // Never JSON.stringify: its \udXXX escapes for lone surrogates are invalid TOML.
+  next[at] = `developer_instructions=${tomlStringLossy(combined)}`
   return { curated: next, consumed: uses }
 }
 

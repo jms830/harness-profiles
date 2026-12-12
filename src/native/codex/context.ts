@@ -24,6 +24,7 @@
 import { Effect, FileSystem, Result, Schema } from "effect"
 import * as path from "node:path"
 import { isAbsoluteWithoutTraversal } from "../../domain/paths.ts"
+import { PROMPT_ARGUMENT_MAX_BYTES } from "../../domain/prompt.ts"
 import { checkExecutable } from "../../launch/invocation.ts"
 import type { LaunchError } from "../../launch/errors.ts"
 import { AbsolutePath, type EntryKind, entryKind, type LaunchArg, Text } from "../pi/context.ts"
@@ -65,7 +66,8 @@ export const CodexContextCode = Schema.Literals([
   "CODEX_KEYRING_PER_HOME",
   "CODEX_CONFIG_UNREADABLE",
   "CODEX_PROVIDER_NOT_INHERITABLE",
-  "CODEX_AUTH_REFERENCE_REPLACED"
+  "CODEX_AUTH_REFERENCE_REPLACED",
+  "CODEX_PROMPT_TOO_LARGE"
 ])
 export class CodexContextError extends Schema.TaggedError<CodexContextError>()("CodexContextError", {
   code: CodexContextCode,
@@ -373,6 +375,8 @@ export const codexLaunchContribution = (
     /** Canonical SKILL.md directories of the selected skills (reference text; Codex has no skill allowlist). */
     readonly skills: ReadonlyArray<{ readonly id: string; readonly path: string }>
     readonly mcp?: CodexMcpInput
+    /** Resolved profile prompt text: first in the developer_instructions overlay, before the skill references. */
+    readonly prompt?: string
     /** Host the child runs on (injectable for tests). */
     readonly platform?: NodeJS.Platform
   }
@@ -402,9 +406,24 @@ export const codexLaunchContribution = (
     const headers = fields.env_http_headers
     if (typeof headers === "object") envNames.push(...Object.values(headers))
   }
-  if (input.skills.length > 0) {
-    const reference = `Operator-selected canonical skill references: ${input.skills.map((s) => JSON.stringify(path.join(s.path, "SKILL.md"))).join(", ")}. Read the selected SKILL.md when relevant and resolve its relative references from its directory. Automatic ambient skill catalogs and project instructions are disabled. Explicit native skill invocations remain available; this is not a security boundary or native discovery allowlist.`
-    overlays.push("-c", `developer_instructions=${tomlString(reference)}`)
+  // One overlay: Codex applies -c overrides last-wins, so the profile prompt and the skill references
+  // share it (prompt first), and a forwarded developer_instructions is merged after both at launch.
+  const instructions = [
+    ...(input.prompt === undefined ? [] : [input.prompt]),
+    ...(input.skills.length === 0 ? [] : [
+      `Operator-selected canonical skill references: ${input.skills.map((s) => JSON.stringify(path.join(s.path, "SKILL.md"))).join(", ")}. Read the selected SKILL.md when relevant and resolve its relative references from its directory. Automatic ambient skill catalogs and project instructions are disabled. Explicit native skill invocations remain available; this is not a security boundary or native discovery allowlist.`
+    ])
+  ]
+  if (instructions.length > 0) {
+    // Well-formed by construction: the prompt is validated at plan time and paths are JSON-escaped.
+    const overlay = `developer_instructions=${tomlString(instructions.join("\n\n"))!}`
+    if (Buffer.byteLength(overlay, "utf8") > PROMPT_ARGUMENT_MAX_BYTES) {
+      return Result.fail(new CodexContextError({
+        code: "CODEX_PROMPT_TOO_LARGE",
+        message: `the developer_instructions overlay (profile prompt and skill references, TOML-escaped) exceeds ${PROMPT_ARGUMENT_MAX_BYTES} bytes, the limit for one Codex argument; shorten the profile prompt`
+      }))
+    }
+    overlays.push("-c", overlay)
   }
   return Result.succeed({
     executable: input.target.executable,

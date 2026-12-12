@@ -43,9 +43,11 @@ const notPortable = (server: string, rule: string) =>
 
 const ESCAPES: Record<string, string> = { "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r", '"': '\\"', "\\": "\\\\" }
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
 /** Exact TOML basic string, or undefined when the text is not well-formed Unicode. */
 export const tomlString = (value: string): string | undefined => {
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)) return undefined
+  if (new RegExp(LONE_SURROGATE.source).test(value)) return undefined
   let out = '"'
   for (const ch of value) {
     const code = ch.codePointAt(0)!
@@ -53,6 +55,9 @@ export const tomlString = (value: string): string | undefined => {
   }
   return `${out}"`
 }
+
+/** TOML basic string of text that may hold lone surrogates (e.g. caller argv): each becomes U+FFFD. */
+export const tomlStringLossy = (value: string): string => tomlString(value.replace(LONE_SURROGATE, "\uFFFD"))!
 
 const tomlKey = (key: string): string | undefined => (/^[A-Za-z0-9_-]+$/.test(key) ? key : tomlString(key))
 

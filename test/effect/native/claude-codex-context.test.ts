@@ -234,6 +234,36 @@ describe("Codex context", () => {
     expect(args.slice(-2)).toEqual(["-c", "mcp_servers.docs={ command = \"node\" }"])
   })
 
+  test("profile prompt: one developer_instructions overlay, prompt first then skill references; prompt-only profiles too", async () => {
+    const { facts, d } = await describeWorld(codexWorld())
+    const prompt = 'PROFILE_PROMPT_MARKER "quoted" \\ backslash\n\tindented'
+    const decoded = (args: ReadonlyArray<unknown>) => {
+      const overlays = (args as Array<string>).filter((a) => a.startsWith("developer_instructions="))
+      expect(overlays).toHaveLength(1)
+      return JSON.parse(overlays[0]!.slice("developer_instructions=".length)) as string
+    }
+    const both = codexLaunchContribution(d, facts, { target, skills: [{ id: "alpha", path: "/canon/alpha" }], prompt })
+    if (Result.isFailure(both)) throw new Error(both.failure.message)
+    const text = decoded(both.success.args)
+    expect(text.startsWith(`${prompt}\n\nOperator-selected canonical skill references:`)).toBe(true)
+    // A prompt-only profile still gets the overlay (otherwise the prompt would silently drop).
+    const only = codexLaunchContribution(d, facts, { target, skills: [], prompt })
+    if (Result.isFailure(only)) throw new Error(only.failure.message)
+    expect(decoded(only.success.args)).toBe(prompt)
+    // Neither: no overlay at all (unchanged).
+    const none = codexLaunchContribution(d, facts, { target, skills: [] })
+    expect(Result.isSuccess(none) && (none.success.args as Array<string>).some((a) => a.startsWith("developer_instructions="))).toBe(false)
+  })
+
+  test("profile prompt: the TOML-escaped overlay is capped at 100,000 bytes (escapes count)", async () => {
+    const { facts, d } = await describeWorld(codexWorld())
+    // 50,000 newlines are 50,000 characters but 100,000 escaped bytes.
+    const tooBig = codexLaunchContribution(d, facts, { target, skills: [], prompt: `x${"\n".repeat(50_000)}x` })
+    expect(Result.isFailure(tooBig) && tooBig.failure.code).toBe("CODEX_PROMPT_TOO_LARGE")
+    const fits = codexLaunchContribution(d, facts, { target, skills: [], prompt: "x".repeat(60_000) })
+    expect(Result.isSuccess(fits)).toBe(true)
+  })
+
   test("keyring/auto/ephemeral stores and admin requirements block shared identity", async () => {
     for (const store of ["keyring", "auto", "ephemeral"]) {
       const { d } = await describeWorld(codexWorld(`cli_auth_credentials_store = "${store}"\n`))

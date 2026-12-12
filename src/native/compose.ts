@@ -310,7 +310,8 @@ export const composeCodex = Effect.fnUntraced(function*(input: CodexCompositionI
   const contribution = codexLaunchContribution(nativeContext, facts, {
     target: input.target,
     skills: input.skills,
-    mcp: { overlays, envNames: requiredEnvNames(input.mcp) }
+    mcp: { overlays, envNames: requiredEnvNames(input.mcp) },
+    ...(input.prompt === undefined ? {} : { prompt: input.prompt })
   })
   if (Result.isFailure(contribution)) {
     return { nativeContext, settings: {}, generated: [], nativeLinks: [], launch: { refused: { code: contribution.failure.code, message: contribution.failure.message } }, limitations } satisfies CodexComposition
