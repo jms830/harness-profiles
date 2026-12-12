@@ -122,6 +122,9 @@ export const checkExecutable = (executable: string, platform: NodeJS.Platform): 
     ))
     : Result.void
 
+/** Longest single argument Linux accepts (MAX_ARG_STRLEN 131072 bytes, terminating NUL included). */
+export const NATIVE_ARGUMENT_MAX_BYTES = 131_071
+
 /** Literal executable/argv/cwd for the native child; argv is never shell-joined. */
 export const nativeInvocation = (
   plan: LaunchPlan,
@@ -138,15 +141,25 @@ export const nativeInvocation = (
   const shim = checkExecutable(executable, platform)
   if (Result.isFailure(shim)) return Result.fail(shim.failure)
   const conditional = (contribution.conditionalArgs ?? []).flatMap((c) => (merges.some((m) => m.option === c.omitWhen) ? [] : c.args))
-  const assemble = (leading: ReadonlyArray<string>): NativeInvocation => {
-    const merged = applyMerges([...leading, ...contribution.args, ...conditional], forwarded, merges)
-    return { executable, args: [...merged.curated, ...merged.forwarded], cwd: plan.cwd, extensions: merges, unlisted }
+  const assemble = (leading: ReadonlyArray<string>): Result.Result<NativeInvocation, LaunchError> => {
+    const curated = [...leading, ...contribution.args, ...conditional]
+    const merged = applyMerges(curated, forwarded, merges)
+    // A merge joins hprof's text (e.g. a profile prompt) with the caller's: refuse a combined value the OS would reject at spawn.
+    const oversized = merged.curated.findIndex((arg, i) => arg !== curated[i] && Buffer.byteLength(arg, "utf8") > NATIVE_ARGUMENT_MAX_BYTES)
+    if (oversized !== -1) {
+      const option = merged.curated[oversized - 1] ?? "argument"
+      return Result.fail(launchError(
+        "LAUNCH_ARGUMENT_TOO_LARGE",
+        `the combined ${option} value exceeds ${NATIVE_ARGUMENT_MAX_BYTES} bytes, the limit for one native argument; shorten the forwarded text or the profile prompt`
+      ))
+    }
+    return Result.succeed({ executable, args: [...merged.curated, ...merged.forwarded], cwd: plan.cwd, extensions: merges, unlisted })
   }
   const paths = platform === "win32" ? path.win32 : path.posix
   const reference = `Operator-selected skill references (not a security boundary or native discovery allowlist): ${
     plan.selected.map((skill) => JSON.stringify(paths.join(generation, "skills", skill.id, "SKILL.md"))).join(", ")
   }. Read these when relevant. Ambient native skills may remain available.`
-  if (base) return Result.succeed(assemble([...base.prefixArgs, ...base.args]))
+  if (base) return assemble([...base.prefixArgs, ...base.args])
   let curated: Array<string>
   if (plan.agent === "pi") {
     curated = ["--no-skills", "--no-extensions", "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"]
@@ -158,5 +171,5 @@ export const nativeInvocation = (
   } else {
     return Result.fail(launchError("LAUNCH_UNSUPPORTED", `${plan.agent}: native invocation unsupported`))
   }
-  return Result.succeed(assemble([...plan.prefixArgs, ...curated]))
+  return assemble([...plan.prefixArgs, ...curated])
 }

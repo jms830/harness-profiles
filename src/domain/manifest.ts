@@ -112,11 +112,17 @@ const exactlyOneSource = (label: string) =>
     (leaf.text === undefined) !== (leaf.file === undefined) || `${label}: set exactly one of text or file`
   )
 
+/** An absolute prompt file path; `null` in a portable manifest means "bound in the bindings file". */
+const PromptFile = (label: string) => {
+  const message = `${label}: expected a machine-local absolute path (a null placeholder needs its bindings file)`
+  return Schema.String.annotate({ message }).check(filter((value: string) => isSingleLineText(value) && isAbsoluteWithoutTraversal(value), message))
+}
+
 /** One prompt value: inline text or an absolute UTF-8 file read at plan time. */
 export const PromptLeaf = (label: string) =>
   object(label, {
     text: Schema.optionalKey(PromptText(`${label}.text`)),
-    file: Schema.optionalKey(AbsolutePath(`${label}.file`))
+    file: Schema.optionalKey(PromptFile(`${label}.file`))
   }).check(exactlyOneSource(label))
 
 /**
@@ -125,7 +131,7 @@ export const PromptLeaf = (label: string) =>
  */
 export const PromptSpec = object("prompt", {
   text: Schema.optionalKey(PromptText("prompt.text")),
-  file: Schema.optionalKey(AbsolutePath("prompt.file")),
+  file: Schema.optionalKey(PromptFile("prompt.file")),
   pi: Schema.optionalKey(PromptLeaf("prompt.pi")),
   claude: Schema.optionalKey(PromptLeaf("prompt.claude")),
   codex: Schema.optionalKey(PromptLeaf("prompt.codex"))

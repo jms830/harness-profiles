@@ -9,7 +9,7 @@ import * as path from "node:path"
 import { fromPlatformError, PlanError, SelectionError } from "./errors.ts"
 import type { AgentId, Manifest } from "./manifest.ts"
 import { digest, inside, isIdentifier } from "./paths.ts"
-import { type PromptDescription, resolvePrompt } from "./prompt.ts"
+import { type PromptDescription, resolvePrompt, selectPrompt } from "./prompt.ts"
 import { resolveProfile, type SelectedSkill } from "./skills.ts"
 import type { ClaudeContextDescription } from "../native/claude/context.ts"
 import { renderClaudeMcpConfig } from "../native/claude/mcp.ts"
@@ -241,8 +241,7 @@ export interface PlanPrompt extends PromptDescription {
 const PROMPT_DELIVERY: Readonly<Partial<Record<AgentId, string>>> = {
   pi: "--append-system-prompt <generation>/hprof-profile-prompt.md, after Pi's default prompt",
   claude: "--append-system-prompt (inline argument), after Claude Code's default prompt",
-  codex: "-c developer_instructions: the profile prompt, then the skill references",
-  omp: "refused (OMP_PROMPT_UNSUPPORTED): OMP has no verified prompt channel"
+  codex: "-c developer_instructions: the profile prompt, then the skill references"
 }
 
 export interface McpPlan {
@@ -273,6 +272,8 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
   const prompt = manifest.data.version === 2 && PROMPT_DELIVERY[agent] !== undefined
     ? yield* resolvePrompt(manifest.data.profiles[profileId]!.prompt, agent, context.stateRoot)
     : undefined
+  // OMP refuses any prompt that applies to it, before reading a prompt file.
+  const ompPromptRequested = manifest.data.version === 2 && agent === "omp" && selectPrompt(manifest.data.profiles[profileId]!.prompt, agent) !== undefined
   const pi = manifest.data.version === 2 && agent === "pi"
     ? yield* composePi({
       profileId,
@@ -316,7 +317,7 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
       target: { executable: target.executable, prefixArgs: target.prefixArgs ?? [] },
       grants: selection.selected.map((skill) => ({ name: skill.name, id: skill.id, path: skill.path })),
       mcp: mcpSelected ?? [],
-      promptRequested: prompt !== undefined
+      promptRequested: ompPromptRequested
     })
     : undefined
   const composed = pi ?? claude ?? codex ?? omp

@@ -6,13 +6,27 @@ import { ViewHost } from "../views/host.ts"
 import { applyCleanup, previewCleanup } from "../workspace/cleanup.ts"
 import { renderFailures } from "./output.ts"
 import { jsonFlag } from "./plan.ts"
+import { digest } from "../domain/paths.ts"
 import assistantSkill from "../../skills/hprof/SKILL.md" with { type: "text" }
 
 export const assistantSkillCommand = Command.make("assistant-skill", {}, () => Console.log(assistantSkill)).pipe(
   Command.withDescription("Print the bundled hprof assistant skill; never installs it or changes default discovery")
 )
 
-export const show = (json: boolean, value: unknown) => Console.log(json ? JSON.stringify(value, null, 2) : JSON.stringify(value, null, 2))
+/**
+ * Human output never prints profile prompt text: every `prompt.text` / `prompt.<harness>.text`
+ * string becomes its length and digest. `--json` keeps the complete value.
+ */
+export const redactPromptText = (value: unknown, keys: ReadonlyArray<string> = []): unknown => {
+  if (Array.isArray(value)) return value.map((item) => redactPromptText(item, [...keys, "*"]))
+  if (value === null || typeof value !== "object") return value
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    const isPromptText = key === "text" && typeof item === "string" && (keys.at(-1) === "prompt" || keys.at(-2) === "prompt")
+    return [key, isPromptText ? `<prompt text: ${Array.from(item as string).length} characters, sha256 ${digest(item).slice(0, 12)}>` : redactPromptText(item, [...keys, key])]
+  }))
+}
+
+export const show = (json: boolean, value: unknown) => Console.log(JSON.stringify(json ? value : redactPromptText(value), null, 2))
 export const approvalFlags = {
   apply: Flag.Boolean("apply").pipe(Flag.withDefault(false), Flag.withDescription("Apply only after reviewing a preview")),
   expect: Flag.String("expect").pipe(Flag.optional, Flag.withDescription("Exact reviewed preview id")),

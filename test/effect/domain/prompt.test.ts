@@ -6,7 +6,9 @@ import { Effect, Result } from "effect"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { applyBindings, splitManifest } from "../../../src/domain/bindings.ts"
+import { applyBindings, manifestOrigins, splitManifest } from "../../../src/domain/bindings.ts"
+import { redactPromptText } from "../../../src/cli/workspace.ts"
+import { validatePortable } from "../../../src/workspace/portable.ts"
 import { loadManifest, validateManifestData } from "../../../src/domain/manifest.ts"
 import { planProfile } from "../../../src/domain/plan.ts"
 import { selectPrompt } from "../../../src/domain/prompt.ts"
@@ -81,16 +83,42 @@ describe("profile prompt manifest surface", () => {
     expect(selectPrompt(undefined, "pi")).toBeUndefined()
   })
 
-  test("prompt files are machine-local binding slots: split and re-apply round-trip, double assignment is ambiguous", () => {
+  test("prompt files are machine-local binding slots: split keeps a null declaration; re-apply round-trips", () => {
     const manifest = { version: 2, stateRoot: "/s", sources: {}, bindings: {}, base: [], targets: {}, profiles: { dev: { purpose: "p", cwd: "/w", add: [], exclude: [], prompt: { file: "/opt/shared.md", codex: { file: "/opt/codex.md" }, claude: { text: MARKER } } } } }
     const { portable, bindings } = splitManifest(manifest, "laptop") as { portable: any; bindings: any }
     expect(bindings.profiles.dev.prompt).toEqual({ file: "/opt/shared.md", codex: { file: "/opt/codex.md" } })
-    expect(portable.profiles.dev.prompt).toEqual({ codex: {}, claude: { text: MARKER } })
+    // The portable manifest still declares the prompts (bound elsewhere), and carries no local path.
+    expect(portable.profiles.dev.prompt).toEqual({ file: null, codex: { file: null }, claude: { text: MARKER } })
+    expect(Object.keys(manifestOrigins(portable))).not.toContain("/profiles/dev/prompt/file")
     const resolved = applyBindings(portable, bindings, "bindings:/b.json#laptop")
     expect(Result.isSuccess(resolved) && resolved.success.data).toEqual(manifest)
     expect(Result.isSuccess(resolved) && resolved.success.origins["/profiles/dev/prompt/codex/file"]).toBe("bindings:/b.json#laptop")
     const twice = applyBindings(manifest, bindings, "bindings:/b.json#laptop")
     expect(Result.isFailure(twice) && twice.failure.code).toBe("BINDINGS_AMBIGUOUS")
+  })
+
+  test("a declared prompt file never silently disappears: missing binding or no bindings fail loudly", async () => {
+    const manifest = { version: 2, stateRoot: "/s", sources: {}, bindings: {}, base: [], targets: {}, profiles: { dev: { purpose: "p", cwd: "/w", add: [], exclude: [], prompt: { file: "/opt/shared.md", claude: { text: MARKER } } } } }
+    const { portable, bindings } = splitManifest(manifest, "laptop") as { portable: any; bindings: any }
+    delete bindings.profiles.dev.prompt
+    const missing = applyBindings(portable, bindings, "bindings:/b.json#laptop")
+    expect(Result.isFailure(missing) && missing.failure).toMatchObject({ code: "BINDINGS_MISSING", message: expect.stringContaining("/profiles/dev/prompt/file") })
+    // Loaded without bindings, the null declaration is refused (not read as "no shared prompt").
+    expect(issue({ ...manifest, profiles: { dev: { ...manifest.profiles.dev, prompt: portable.profiles.dev.prompt } } })).toContain("needs its bindings file")
+    // A file-only prompt splits to { file: null }, which portable validation (repo-init, setup) accepts.
+    const fileOnly = splitManifest({ ...manifest, profiles: { dev: { ...manifest.profiles.dev, prompt: { file: "/opt/shared.md" } } } }, "laptop").portable as any
+    expect(fileOnly.profiles.dev.prompt).toEqual({ file: null })
+    const checked = await Effect.runPromise(Effect.result(validatePortable(fileOnly, true)))
+    expect(Result.isSuccess(checked)).toBe(true)
+  })
+
+  test("human workspace previews redact prompt text; other values stay", () => {
+    const preview = { diff: [{ after: { profiles: { dev: { purpose: "text stays", prompt: { text: MARKER, codex: { text: "codex secret-ish" } } } } } }] }
+    const shown = JSON.stringify(redactPromptText(preview))
+    expect(shown).not.toContain("PROFILE-PROMPT-MARKER")
+    expect(shown).not.toContain("codex secret-ish")
+    expect(shown).toContain(`<prompt text: ${MARKER.length} characters, sha256 `)
+    expect(shown).toContain("text stays")
   })
 })
 
@@ -118,7 +146,9 @@ describe("profile prompt planning", () => {
     }
     const shared = await plan(withOmp({ text: MARKER }).file, "omp")
     expect(shared.launch).toMatchObject({ refused: { code: "OMP_PROMPT_UNSUPPORTED" } })
-    expect(shared.prompt!.delivery).toContain("OMP_PROMPT_UNSUPPORTED")
+    // Refused before reading: a missing shared prompt file still reports the OMP refusal.
+    const missingFile = await plan(withOmp({ file: "/nonexistent/hprof-prompt.md" }).file, "omp")
+    expect(missingFile.launch).toMatchObject({ refused: { code: "OMP_PROMPT_UNSUPPORTED" } })
     const others = await plan(withOmp({ pi: { text: MARKER }, claude: { text: MARKER } }).file, "omp")
     expect(others.prompt).toBeUndefined()
     expect(others.launch && "refused" in others.launch ? others.launch.refused.code : "launch").not.toBe("OMP_PROMPT_UNSUPPORTED")

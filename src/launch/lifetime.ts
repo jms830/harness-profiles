@@ -29,6 +29,7 @@
  */
 import { Console, Effect, Scope } from "effect"
 import { spawn } from "node:child_process"
+import * as path from "node:path"
 import * as FileSystem from "effect/FileSystem"
 import { isPlatformError, type PlatformError } from "effect/PlatformError"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
@@ -167,6 +168,8 @@ export const launchProfile = <E, R>(
     if (notReady) return yield* notReady
     yield* Effect.fromResult(validateForwarded(plan.agent, forwarded))
     yield* Effect.fromResult(checkExecutable(contribution.replaceBaseArgs?.executable ?? plan.executable, process.platform))
+    // Preflight the merged argv (e.g. a combined prompt over the argument limit) before any mutation.
+    yield* Effect.fromResult(nativeInvocation(plan, path.join(viewLocation(plan), "generations", plan.id), forwarded, process.platform, contribution))
     const applied = yield* applyView({ ...plan, generated: [...(plan.generated ?? []), ...contribution.generated] }, replan)
     const root = viewLocation(plan)
     return yield* withLock(root, Effect.gen(function*() {

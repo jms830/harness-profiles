@@ -39,6 +39,18 @@ describe("Claude Code v2 launch with a profile prompt", () => {
     expect(inv.args.slice(-4)).toEqual(["--system-prompt-file", "/tmp/replace.md", "--append-system-prompt-file", "/tmp/more.md"])
   })
 
+  test("a merged value over the native argument limit is refused by name, value-safe; unmerged arguments are not checked", async () => {
+    const plan = { ...(await current(fixture())), agent: "claude" as const }
+    const big = nativeInvocation(plan, "/gen", ["--append-system-prompt", "U".repeat(32_000)], "linux", claude(`${PROFILE}${"p".repeat(100_000)}`))
+    expect(Result.isFailure(big) && big.failure.code).toBe("LAUNCH_ARGUMENT_TOO_LARGE")
+    const message = Result.isFailure(big) ? big.failure.message : ""
+    expect(message).toContain("--append-system-prompt")
+    expect(message).not.toContain(PROFILE)
+    expect(message).not.toContain("UUUU")
+    // No merge (no profile prompt): hprof does not police the caller's own argument sizes.
+    expect(Result.isSuccess(nativeInvocation(plan, "/gen", ["--append-system-prompt", "U".repeat(140_000)], "linux", claude()))).toBe(true)
+  })
+
   test("no profile prompt: a forwarded append is the only one and passes unchanged", async () => {
     const inv = await invoke("claude", claude(), ["--append-system-prompt", "FORWARDED"])
     expect(occurrences(inv.args, "--append-system-prompt")).toEqual(["FORWARDED"])
@@ -61,6 +73,11 @@ describe("Codex launch with a profile prompt", () => {
     expect(text.endsWith("\n\nlast")).toBe(true)
     expect(text).not.toContain("first")
     expect(inv.args.slice(-2)).toEqual(["exec", "hi"])
+  })
+
+  test("caller TOML escapes are decoded as Codex would read them (\\U, \\u, \\t)", async () => {
+    const inv = await invoke("codex", codex, ["-c", 'developer_instructions="smile \\U0001F600 \\u00e9\\tend"'])
+    expect(instructions(inv.args).endsWith("\n\nsmile \u{1F600} \u00e9\tend")).toBe(true)
   })
 
   test("caller text with a lone surrogate still yields valid TOML (U+FFFD, never a \\ud escape)", async () => {

@@ -112,8 +112,16 @@ export const pointer = (segments: ReadonlyArray<string>): string =>
 
 /** Bindable machine-local slots relative to a manifest object (`*` = any declared id). */
 const NATIVE_SLOTS: ReadonlyArray<ReadonlyArray<string>> = [["pi", "baseAgentDir"], ["pi", "package"], ["claude", "configDir"], ["codex", "codexHome"]]
-/** Profile prompt file slots relative to `profiles.<id>.prompt`. */
-const PROMPT_SLOTS: ReadonlyArray<ReadonlyArray<string>> = [["file"], ["pi", "file"], ["claude", "file"], ["codex", "file"]]
+/**
+ * Profile prompt file slots relative to `profiles.<id>.prompt`. A portable manifest keeps a
+ * moved prompt file as `null` (declared, bound elsewhere): without it, a missing binding would
+ * silently drop the prompt instead of failing with BINDINGS_MISSING.
+ */
+export const PROMPT_SLOTS: ReadonlyArray<ReadonlyArray<string>> = [["file"], ["pi", "file"], ["claude", "file"], ["codex", "file"]]
+const isPromptSlot = (segments: ReadonlyArray<string>) => segments[0] === "profiles" && segments[2] === "prompt"
+const promptSlotsOf = (data: Json, value: (leaf: unknown) => boolean): Array<ReadonlyArray<string>> =>
+  Object.keys(isObject(data.profiles) ? data.profiles : {}).flatMap((id) =>
+    PROMPT_SLOTS.map((slot) => ["profiles", id, "prompt", ...slot]).filter((segments) => value(at(data, segments))))
 
 const at = (root: unknown, segments: ReadonlyArray<string>): unknown =>
   segments.reduce<unknown>((node, key) => (isObject(node) && Object.hasOwn(node, key) ? node[key] : undefined), root)
@@ -137,8 +145,8 @@ const presentSlots = (data: Json): Array<ReadonlyArray<string>> => {
     // A user-wide profile's current-directory marker is portable intent, not a local binding.
     if (at(data, ["profiles", id, "cwd"]) !== ".") consider(["profiles", id, "cwd"])
     for (const slot of NATIVE_SLOTS) consider(["profiles", id, "native", ...slot])
-    for (const slot of PROMPT_SLOTS) consider(["profiles", id, "prompt", ...slot])
   }
+  out.push(...promptSlotsOf(data, (leaf) => leaf !== undefined && leaf !== null))
   for (const id of Object.keys(isObject(data.targets) ? data.targets : {})) for (const key of ["executable", "prefixArgs"]) consider(["targets", id, key])
   for (const slot of NATIVE_SLOTS) consider(["native", ...slot])
   return out
@@ -149,7 +157,9 @@ const requiredSlots = (data: Json): Array<ReadonlyArray<string>> => [
   ["stateRoot"],
   ...Object.keys(isObject(data.sources) ? data.sources : {}).map((id) => ["sources", id, "root"]),
   ...Object.keys(isObject(data.profiles) ? data.profiles : {}).map((id) => ["profiles", id, "cwd"]),
-  ...Object.keys(isObject(data.targets) ? data.targets : {}).map((id) => ["targets", id, "executable"])
+  ...Object.keys(isObject(data.targets) ? data.targets : {}).map((id) => ["targets", id, "executable"]),
+  // A prompt file declared as bound elsewhere (null) must be bound.
+  ...promptSlotsOf(data, (leaf) => leaf === null)
 ]
 
 /** Leaf assignments a bindings file makes, as manifest paths. */
@@ -222,7 +232,8 @@ export const applyBindings = (manifest: unknown, bindings: LocalBindings, origin
     if (entity && at(manifest, entity) === undefined) {
       return Result.fail(bindingsError("BINDINGS_UNKNOWN_ID", `bindings name ${pointer(entity)}, which the manifest does not declare`))
     }
-    if (at(manifest, segments) !== undefined) {
+    const existing = at(manifest, segments)
+    if (existing !== undefined && !(existing === null && isPromptSlot(segments))) {
       return Result.fail(bindingsError("BINDINGS_AMBIGUOUS", `${pointer(segments)} is set in both the manifest and the bindings; keep exactly one`))
     }
     assign(data, segments, value)
@@ -245,7 +256,7 @@ export const applyBindings = (manifest: unknown, bindings: LocalBindings, origin
     }
   }
   for (const slot of requiredSlots(data)) {
-    if (at(data, slot) === undefined) {
+    if (at(data, slot) === undefined || at(data, slot) === null) {
       return Result.fail(bindingsError("BINDINGS_MISSING", `${pointer(slot)} has no value in the manifest or the bindings`))
     }
   }
@@ -263,7 +274,8 @@ export const splitManifest = (manifest: unknown, host: string): { readonly porta
   for (const slot of presentSlots(manifest)) {
     assign(bindings, slot, at(manifest, slot))
     const parent = at(portable, slot.slice(0, -1)) as Json
-    delete parent[slot.at(-1)!]
+    if (isPromptSlot(slot)) parent[slot.at(-1)!] = null
+    else delete parent[slot.at(-1)!]
   }
   for (const scope of nativeScopes(portable)) {
     const modules = modulesAt(portable, scope)

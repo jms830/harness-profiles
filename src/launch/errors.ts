@@ -9,7 +9,8 @@ export const LaunchCode = Schema.Literals([
   "LAUNCH_SHELL_SHIM",
   "LAUNCH_SELECTION_CHANGED",
   "LAUNCH_SPAWN_FAILED",
-  "LAUNCH_NOT_READY"
+  "LAUNCH_NOT_READY",
+  "LAUNCH_ARGUMENT_TOO_LARGE"
 ])
 export type LaunchCode = typeof LaunchCode.Type
 

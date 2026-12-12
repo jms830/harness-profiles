@@ -17,14 +17,40 @@ export interface MergedArgs {
 
 const SEPARATOR = "\n\n"
 
+const BASIC_ESCAPES: Readonly<Record<string, string>> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" }
+
+/** Body of a TOML 1.0 basic string (between the quotes), or undefined when it is not one. */
+const decodeBasicString = (body: string): string | undefined => {
+  let out = ""
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (ch === '"') return undefined
+    if (ch !== "\\") {
+      out += ch
+      continue
+    }
+    const escape = body[++i]
+    if (escape !== undefined && Object.hasOwn(BASIC_ESCAPES, escape)) {
+      out += BASIC_ESCAPES[escape]
+      continue
+    }
+    const width = escape === "u" ? 4 : escape === "U" ? 8 : 0
+    const hex = body.slice(i + 1, i + 1 + width)
+    if (width === 0 || !/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== width) return undefined
+    const code = parseInt(hex, 16)
+    if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return undefined
+    out += String.fromCodePoint(code)
+    i += width
+  }
+  return out
+}
+
 /** A TOML value as Codex reads it: a basic or literal string, else the raw text (Codex keeps unparsable values as strings). */
 const tomlText = (raw: string): string => {
   const value = raw.trim()
   if (value.startsWith('"') && value.endsWith('"') && value.length >= 2 && !value.startsWith('"""')) {
-    try {
-      const parsed: unknown = JSON.parse(value)
-      if (typeof parsed === "string") return parsed
-    } catch { /* fall through: literal */ }
+    const decoded = decodeBasicString(value.slice(1, -1))
+    if (decoded !== undefined) return decoded
   }
   if (value.startsWith("'") && value.endsWith("'") && value.length >= 2 && !value.startsWith("'''")) return value.slice(1, -1)
   return value
