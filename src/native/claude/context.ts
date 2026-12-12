@@ -25,6 +25,7 @@ import { Effect, FileSystem, Result, Schema } from "effect"
 import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { isAbsoluteWithoutTraversal } from "../../domain/paths.ts"
+import { PROMPT_ARGUMENT_MAX_BYTES } from "../../domain/prompt.ts"
 import { AbsolutePath, type EntryKind, entryKind, type LaunchArg, Text } from "../pi/context.ts"
 import { atLeast, untestedVersionNote, type VersionStatus, versionStatus } from "../versions.ts"
 
@@ -70,7 +71,8 @@ export const ClaudeContextCode = Schema.Literals([
   "CLAUDE_BASE_UNRESOLVED",
   "CLAUDE_IDENTITY_IN_USER_SETTINGS",
   "CLAUDE_USER_SETTINGS_UNREADABLE",
-  "CLAUDE_CONFIG_DIR_DIFFERS"
+  "CLAUDE_CONFIG_DIR_DIFFERS",
+  "CLAUDE_PROMPT_TOO_LARGE"
 ])
 export class ClaudeContextError extends Schema.TaggedError<ClaudeContextError>()("ClaudeContextError", {
   code: ClaudeContextCode,
@@ -363,10 +365,22 @@ const refusal = (description: ClaudeContextDescription): ClaudeContextError | nu
 
 export const claudeLaunchContribution = (
   description: ClaudeContextDescription,
-  input: { readonly target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> }; readonly profileId: string; readonly mcp?: ClaudeMcpInput }
+  input: {
+    readonly target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> }
+    readonly profileId: string
+    readonly mcp?: ClaudeMcpInput
+    /** Resolved profile prompt text: one inline --append-system-prompt after Claude Code's default prompt. */
+    readonly prompt?: string
+  }
 ): Result.Result<ClaudeLaunchContribution, ClaudeContextError> => {
   const error = refusal(description)
   if (error) return Result.fail(error)
+  if (input.prompt !== undefined && Buffer.byteLength(input.prompt, "utf8") > PROMPT_ARGUMENT_MAX_BYTES) {
+    return Result.fail(new ClaudeContextError({
+      code: "CLAUDE_PROMPT_TOO_LARGE",
+      message: `the profile prompt exceeds ${PROMPT_ARGUMENT_MAX_BYTES} UTF-8 bytes, the limit for one Claude Code argument; shorten it`
+    }))
+  }
   const mcp = input.mcp ?? { args: ["--strict-mcp-config"], generated: [], envNames: [] }
   const profileOnly = description.modelVisibleSkills === "profile-only"
   const settings = {
@@ -382,6 +396,9 @@ export const claudeLaunchContribution = (
       "--settings", { generated: CLAUDE_SETTINGS_FILE },
       // The generation is the plugin: skills/<id> links + .claude-plugin/plugin.json.
       "--plugin-dir", { generated: "" },
+      // Append-only: a forwarded --append-system-prompt is merged after this text (launch merge rule);
+      // a forwarded --system-prompt[-file] replaces only Claude Code's default prompt, not this.
+      ...(input.prompt === undefined ? [] : ["--append-system-prompt", input.prompt]),
       ...(description.dangerouslySkipPermissions ? ["--dangerously-skip-permissions"] : []),
       ...mcp.args
     ],

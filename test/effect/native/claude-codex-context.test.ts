@@ -82,6 +82,20 @@ describe("Claude Code context", () => {
     expect(JSON.parse(c.success.generated[0]!.content).name).toBe("hprof-dev")
   })
 
+  test("profile prompt: exactly one inline --append-system-prompt after the plugin dir; byte cap refuses typed", async () => {
+    const w = claudeWorld()
+    const d = await describeWorld(w)
+    const prompt = "PROFILE_PROMPT_MARKER\n\tsecond line"
+    const c = claudeLaunchContribution(d, { target, profileId: "dev", prompt })
+    if (Result.isFailure(c)) throw new Error(c.failure.message)
+    expect(c.success.args).toEqual(["--setting-sources", "", "--settings", { generated: "settings.json" }, "--plugin-dir", { generated: "" }, "--append-system-prompt", prompt, "--strict-mcp-config"])
+    expect(c.success.args.filter((a) => a === "--append-system-prompt" || a === "--system-prompt")).toEqual(["--append-system-prompt"])
+    // The cap counts UTF-8 bytes: 40,000 three-byte characters (120,000 bytes) are refused before any launch.
+    const big = claudeLaunchContribution(d, { target, profileId: "dev", prompt: "\u4e2d".repeat(40_000) })
+    expect(Result.isFailure(big) && big.failure.code).toBe("CLAUDE_PROMPT_TOO_LARGE")
+    expect(Result.isFailure(big) && big.failure.message).not.toContain("\u4e2d")
+  })
+
   test("profile-only model context from 2.1.333 on; newer and unreadable versions launch with it and a note", async () => {
     const w = claudeWorld()
     for (const version of ["2.1.333", "2.1.337", "2.1.339"]) expect((await describeWorld(w, {}, {}, {}, version)).modelVisibleSkills).toBe("profile-only")

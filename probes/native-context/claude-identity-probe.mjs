@@ -18,7 +18,7 @@ const P = (...s) => join(root, ...s)
 const W = (p, s) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, s) }
 const J = (o) => JSON.stringify(o, null, 2)
 const skill = (name, marker) => `---\nname: ${name}\ndescription: ${marker} skill ${name}\n---\n# ${name}\n`
-const MARKERS = ["USER_CLAUDEMD_MARKER", "PROJ_CLAUDEMD_MARKER", "USER_SKILL_MARKER", "PROJ_SKILL_MARKER", "SELECTED_SKILL_MARKER", "USER_AGENT_MARKER", "USER_CMD_MARKER"]
+const MARKERS = ["USER_CLAUDEMD_MARKER", "PROJ_CLAUDEMD_MARKER", "USER_SKILL_MARKER", "PROJ_SKILL_MARKER", "SELECTED_SKILL_MARKER", "USER_AGENT_MARKER", "USER_CMD_MARKER", "PROFILE_APPEND", "FORWARDED_APPEND", "FORWARDED_REPLACE"]
 
 function fixtures() {
   // Fake Keychain CLI: log argv, report "item could not be found".
@@ -118,6 +118,10 @@ try {
     results.push(await run(bin, "curated + --safe-mode", { args: [...curated, "--safe-mode"] }))
     results.push(await run(bin, "curated + --disable-slash-commands", { args: [...curated, "--disable-slash-commands"] }))
     results.push(await run(bin, "curated + --append-system-prompt (no CLAUDE.md control)", { args: [...curated, "--append-system-prompt", "PROFILE_APPEND"] }))
+    // hprof's merge rule: the profile prompt and a forwarded append travel as one combined argument.
+    results.push(await run(bin, "curated + profile append merged with a forwarded append", { args: [...curated, "--append-system-prompt", "PROFILE_APPEND\n\nFORWARDED_APPEND"] }))
+    // A forwarded --system-prompt replaces the default prompt; the profile append must survive it.
+    results.push(await run(bin, "curated + profile append + forwarded --system-prompt", { args: [...curated, "--append-system-prompt", "PROFILE_APPEND", "--system-prompt", "FORWARDED_REPLACE"] }))
     report.versions[version] = results
   }
   process.stdout.write(J(report) + "\n")

@@ -47,7 +47,8 @@ export const claudeInventory: NativeArgInventory = {
     pass(["--restricted"], "none", "narrows tools; user/project/local settings are already off and --settings still applies"),
     pass(["--disable-slash-commands"], "none", "disables all skills and commands, the profile's included; it only narrows"),
     pass(["--add-dir"], "variadic", "extra working directories"),
-    // System prompt. hprof's v1 route passes its own --append-system-prompt, so a user one is combined with it.
+    // System prompt. hprof passes its own --append-system-prompt (v1: skill references; v2: the profile
+    // prompt, when set), so a user one is combined with it. Without one, the user's passes through.
     { names: ["--append-system-prompt"], arity: "one", class: "merge", rule: APPEND_RULE, reason: "appended after the profile's own system prompt text" },
     { names: ["--append-system-prompt-file"], arity: "one", class: "merge", rule: APPEND_RULE, reason: "appended after the profile's own system prompt text", hidden: true },
     pass(["--system-prompt"], "one", "replaces the default prompt only; plugin skills, settings and MCP are unaffected"),

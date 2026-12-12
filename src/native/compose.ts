@@ -255,7 +255,8 @@ export const composeClaude = Effect.fnUntraced(function*(input: ClaudeCompositio
   const contribution = claudeLaunchContribution(nativeContext, {
     target: input.target,
     profileId: input.profileId,
-    mcp: { args: mcp.args, generated: mcp.generated, envNames: mcp.requiredEnv }
+    mcp: { args: mcp.args, generated: mcp.generated, envNames: mcp.requiredEnv },
+    ...(input.prompt === undefined ? {} : { prompt: input.prompt })
   })
   if (Result.isFailure(contribution)) {
     return { nativeContext, settings: {}, generated: [], launch: { refused: { code: contribution.failure.code, message: contribution.failure.message } }, limitations } satisfies ClaudeComposition
