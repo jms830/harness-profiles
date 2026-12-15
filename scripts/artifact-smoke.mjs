@@ -128,17 +128,23 @@ fs.writeFileSync(${JSON.stringify(started)}, "1"); setInterval(() => {}, 1000)
   // Its own state root: a view belongs to exactly one manifest file.
   const m2 = structuredClone(manifest); m2.targets.pi.prefixArgs = [sleeper]; m2.stateRoot = state
   const f2 = path.join(root, `${variant}.json`); fs.writeFileSync(f2, JSON.stringify(m2))
-  const lock = path.join(state, "profiles", "dev", "pi", ".lock")
+  const view = path.join(state, "profiles", "dev", "pi")
+  const lock = path.join(view, ".lock")
+  const leases = () => { try { return fs.readdirSync(path.join(view, "leases")).filter((name) => !name.startsWith(".")).length } catch { return 0 } }
   const child = spawn(bin, ["run", f2, "dev", "pi", "strict", "--"], { cwd, env, stdio: "ignore" })
   const begun = Date.now()
   const poll = setInterval(() => {
     if (fs.existsSync(started)) {
       clearInterval(poll)
-      const lockHeld = fs.existsSync(lock)
+      // A run holds a session lease, not the mutation lock, so other sessions can start beside it.
+      const leasesDuring = leases()
+      const lockDuring = fs.existsSync(lock)
       child.kill("SIGTERM")
       child.once("exit", (code, signal) => {
         const outcome = variant === "trap" ? code === 143 && signal === null && fs.existsSync(got) : signal === "SIGTERM"
-        checks.push({ name: `signal (${variant}): SIGTERM forwarded once; native outcome mirrored; lock held during run, released after`, ok: outcome && lockHeld && !fs.existsSync(lock), detail: { code, signal, lockHeld, lockAfter: fs.existsSync(lock) } })
+        const leasesAfter = leases()
+        const lockAfter = fs.existsSync(lock)
+        checks.push({ name: `signal (${variant}): SIGTERM forwarded once; native outcome mirrored; session lease held during run (lock free), released after`, ok: outcome && leasesDuring === 1 && !lockDuring && leasesAfter === 0 && !lockAfter, detail: { code, signal, leasesDuring, lockDuring, leasesAfter, lockAfter } })
         resolve()
       })
     } else if (Date.now() - begun > 20000) { clearInterval(poll); child.kill("SIGKILL"); checks.push({ name: `signal (${variant})`, ok: false, error: "child never started" }); resolve() }

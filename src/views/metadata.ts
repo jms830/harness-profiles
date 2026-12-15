@@ -4,9 +4,10 @@
  *
  * Layout under `<stateRoot>/profiles/<profile>/<agent>/`:
  *   .lock, .lock.takeover        {pid, host, token}           (exclusive create)
- *   owner.json                   {version:1, manifest, profile, agent}
+ *   leases/<token>.json          {pid, host, token}           (one per running native session)
+ *   owner.json                  {version:1, manifest, profile, agent}
  *   receipt.json                 Receipt (replaced via receipt.json.next + rename)
- *   journal.json                 Journal (apply | pointer | remove)
+ *   journal.json                 Journal (apply | pointer | remove | native)
  *   generations/<planId>/        settings.json, generated files, skills/<id> -> canonical bundle
  *   native/                      private native root; only receipt.nativeEntries are owned
  *                                (settings.json file; owned per-file links such as Codex auth.json)
@@ -87,7 +88,13 @@ export const ApplyJournal = Schema.Struct({
   /** Owned native links this apply creates in the private root (absent in older journals). */
   nativeLinks: Schema.optionalKey(Schema.Record(Schema.String, LinkEntry).check(ownedNative))
 })
-export const Journal = Schema.Union([PointerJournal, RemoveJournal, ApplyJournal])
+/**
+ * Replace the owned native settings.json (roll-forward): `previous` is the owned entry being
+ * replaced, `next` the receipt to commit, `settings` the exact new file text (settings never
+ * carry credential values). Recovery only ever completes it.
+ */
+export const NativeJournal = Schema.Struct({ kind: Schema.Literal("native"), previous: FileEntry, next: Receipt, settings: Schema.String })
+export const Journal = Schema.Union([PointerJournal, RemoveJournal, ApplyJournal, NativeJournal])
 export type Journal = typeof Journal.Type
 
 export const LockRecord = Schema.Struct({ pid: Schema.Number, host: Schema.String, token: Schema.String })
@@ -96,6 +103,7 @@ export type LockRecord = typeof LockRecord.Type
 export const files = (root: string) => ({
   lock: path.join(root, ".lock"),
   gate: path.join(root, ".lock.takeover"),
+  leases: path.join(root, "leases"),
   owner: path.join(root, "owner.json"),
   receipt: path.join(root, "receipt.json"),
   staged: path.join(root, "receipt.json.next"),
@@ -129,7 +137,15 @@ export const safeDirectory = Effect.fnUntraced(function*(directory: string) {
     if (Option.isSome(info) && info.value.type !== "Directory") {
       return yield* viewError("VIEW_UNSAFE_PATH", `unsafe directory/symlink parent: ${dir}`)
     }
-    if (Option.isNone(info)) yield* fs.makeDirectory(dir, { mode: 0o700 })
+    if (Option.isNone(info)) {
+      // Concurrent launches create the same fresh directories: losing that race is fine, but only if
+      // the winner left a real directory (never a link or file).
+      yield* fs.makeDirectory(dir, { mode: 0o700 }).pipe(Effect.catchIf((error) => error.reason._tag === "AlreadyExists", () => Effect.void))
+      const created = yield* lstat(dir)
+      if (Option.isNone(created) || created.value.type !== "Directory") {
+        return yield* viewError("VIEW_UNSAFE_PATH", `unsafe directory/symlink parent: ${dir}`)
+      }
+    }
   }
 })
 

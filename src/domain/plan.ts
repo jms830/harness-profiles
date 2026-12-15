@@ -399,8 +399,14 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
   // expected transition for the id. Apply still preflights receipt ownership.
   const contextForId = codex?.nativeContext
   const reference = contextForId?.auth.reference
-  const identity = codex?.nativeLinks.length && contextForId && reference?.state === "owned-link"
+  const codexNormalized = codex?.nativeLinks.length && contextForId && reference?.state === "owned-link"
     ? { ...result, nativeContext: { ...contextForId, auth: { ...contextForId.auth, reference: { ...reference, state: "missing" } } } }
     : result
+  // Claude's inherited base model is a launch-time observation (passed as ANTHROPIC_MODEL), not a
+  // generation input: keep it out of the id so `/model` in ordinary Claude never changes the plan.
+  const claudeContext = claude?.nativeContext
+  const identity = claudeContext && claudeContext.settings.model.from === "base"
+    ? { ...codexNormalized, nativeContext: { ...claudeContext, settings: { ...claudeContext.settings, model: { value: null, from: "base" } } } }
+    : codexNormalized
   return { ...result, id: digest(identity) } satisfies Plan
 })

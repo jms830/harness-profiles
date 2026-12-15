@@ -13,6 +13,16 @@ import type { LaunchArg } from "../native/pi/context.ts"
 import { OMP_OVERLAY_FILE, ompOverlay, qualifyOmpGrants } from "../native/omp/context.ts"
 import { childEnvironment, defaultContribution, type LaunchContribution } from "./invocation.ts"
 
+/**
+ * Claude's inherited base model, observed when this launch planned (not part of the plan id; see
+ * domain/plan.ts). Claude Code ranks ANTHROPIC_MODEL below --model and above settings `model`.
+ */
+export const claudeBaseModel = (plan: Plan): string | null => {
+  const context = plan.nativeContext as { readonly harness?: unknown; readonly settings?: { readonly model?: { readonly value: string | null; readonly from: string } } } | undefined
+  const model = context?.harness === "claude" ? context.settings?.model : undefined
+  return model?.from === "base" ? model.value : null
+}
+
 /** Pure: the launch contribution a plan's composed native data describes. */
 export const planContribution = (plan: Plan, generation: string): LaunchContribution => {
   const launch = plan.launch
@@ -23,8 +33,9 @@ export const planContribution = (plan: Plan, generation: string): LaunchContribu
   // An explicit composed rootValue (string or null = must not be set) wins over an env-carried one.
   const rootValue = launch.rootValue !== undefined ? launch.rootValue : envRoot
   const resolve = (arg: LaunchArg) => (typeof arg === "string" ? arg : path.join(generation, arg.generated))
+  const baseModel = claudeBaseModel(plan)
   return {
-    env,
+    env: baseModel === null ? env : { ...env, ANTHROPIC_MODEL: baseModel },
     envNames: launch.envNames,
     args: [],
     replaceBaseArgs: {

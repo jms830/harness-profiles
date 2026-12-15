@@ -8,14 +8,9 @@ import * as fs from "node:fs"
 import { createServer, type Server } from "node:http"
 import * as os from "node:os"
 import * as path from "node:path"
+import { CLAUDE, PROFILE_ONLY_CLAUDE } from "../support/claude-binaries.ts"
 
 const main = path.resolve(import.meta.dir, "../../../src/main.ts")
-const CLAUDE = [
-  path.join(os.homedir(), ".local/share/claude/versions/2.1.339"),
-  path.join(os.homedir(), ".local/share/claude/versions/2.1.333"),
-  path.join(os.homedir(), ".nvm/versions/node/v20.10.0/bin/claude"),
-  path.join(os.homedir(), ".bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js")
-].filter((p) => fs.existsSync(p))
 const CODEX = path.join(os.homedir(), ".bun/bin/codex")
 const codexAvailable = fs.existsSync(CODEX)
 
@@ -108,7 +103,7 @@ describe.skipIf(CLAUDE.length === 0)("hprof run: Claude Code shared-native-root 
   const services = (root: string) => fs.existsSync(path.join(root, "security.log")) ? fs.readFileSync(path.join(root, "security.log"), "utf-8") : ""
 
   for (const executable of CLAUDE) {
-    test(`${path.basename(executable)}: ordinary Keychain item, base model snapshot, only the selected skill; remove keeps base`, async () => {
+    test(`${path.basename(executable)}: ordinary Keychain item, base model read per launch, only the selected skill; remove keeps base`, async () => {
       const w = world(executable)
       const before = snapshot(path.join(w.home, ".claude"))
       const r = await hprof(["run", w.file, "dev", "claude", "degraded", "--", "-p", "probe", "--output-format", "stream-json", "--verbose"], w.env, w.root)
@@ -125,6 +120,20 @@ describe.skipIf(CLAUDE.length === 0)("hprof run: Claude Code shared-native-root 
       expect(services(w.root)).toContain("-a hprof-synthetic-account")
       expect(services(w.root)).not.toMatch(/Claude Code-credentials-[0-9a-f]{8}/)
       expect(snapshot(path.join(w.home, ".claude"))["settings.json"]).toBe(before["settings.json"])
+      // `/model` in ordinary Claude rewrites the base `model`: the next launch uses it with no settings
+      // contract change, no remove step and no new generation, so sessions with different models share a view.
+      const args = ["run", w.file, "dev", "claude", "degraded", "--", "-p", "probe", "--output-format", "stream-json", "--verbose"]
+      write(path.join(w.home, ".claude/settings.json"), JSON.stringify({ model: "base-model-second" }))
+      captured.length = 0
+      const again = await hprof(args, w.env, w.root)
+      expect(again.stderr).not.toMatch(/VIEW_/)
+      expect(captured.find((c) => c.body?.messages)?.body.model).toBe("base-model-second")
+      expect(fs.readdirSync(path.join(w.root, "state/profiles/dev/claude/generations"))).toHaveLength(1)
+      captured.length = 0
+      const forwarded = await hprof([...args, "--model", "forwarded-model-marker"], w.env, w.root) // a forwarded --model still wins
+      expect(forwarded.stderr).not.toMatch(/VIEW_/)
+      expect(captured.find((c) => c.body?.messages)?.body.model).toBe("forwarded-model-marker")
+      write(path.join(w.home, ".claude/settings.json"), before["settings.json"]!)
       const removed = await hprof(["remove", w.file, "dev", "claude"], w.env, w.root)
       expect(removed.status).toBe(0)
       expect(fs.readdirSync(path.join(w.root, "state/profiles/dev/claude/generations"))).toEqual([])
@@ -132,8 +141,8 @@ describe.skipIf(CLAUDE.length === 0)("hprof run: Claude Code shared-native-root 
     }, 120000)
   }
 
-  test.skipIf(!CLAUDE.some((p) => p.endsWith("/2.1.339")))("2.1.339: configured skip-permissions reaches the native permission mode", async () => {
-    const w = world(CLAUDE.find((p) => p.endsWith("/2.1.339"))!)
+  test.skipIf(PROFILE_ONLY_CLAUDE.length === 0)("profile-only Claude: configured skip-permissions reaches the native permission mode", async () => {
+    const w = world(PROFILE_ONLY_CLAUDE[0]!)
     const data = JSON.parse(fs.readFileSync(w.file, "utf8"))
     data.native = { claude: { dangerouslySkipPermissions: true } }
     write(w.file, JSON.stringify(data))

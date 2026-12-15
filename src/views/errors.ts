@@ -5,6 +5,7 @@ export const ViewCode = Schema.Literals([
   "VIEW_NOT_APPLICABLE",
   "VIEW_STALE_PLAN",
   "VIEW_LOCKED",
+  "VIEW_IN_USE",
   "VIEW_TAKEOVER_GATE_HELD",
   "VIEW_LOCK_CHANGED",
   "VIEW_LOCK_OWNER_UNKNOWN",

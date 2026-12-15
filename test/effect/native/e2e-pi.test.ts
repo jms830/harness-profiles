@@ -97,14 +97,16 @@ const rpcThroughHprof = async (f: ReturnType<typeof setup>, extra: ReadonlyArray
   send({ id: "cmds", type: "get_commands" })
   const commands = await waitFor("cmds")
   await Bun.sleep(1500) // MCP background connection
-  const lockDuringRun = fs.existsSync(path.join(f.state, "profiles", "dev", "pi", ".lock"))
+  const view = path.join(f.state, "profiles", "dev", "pi")
+  const leasesDuringRun = fs.existsSync(path.join(view, "leases")) ? fs.readdirSync(path.join(view, "leases")).length : 0
+  const lockDuringRun = fs.existsSync(path.join(view, ".lock"))
   child.kill("SIGTERM")
   for (const end = Date.now() + 15_000; exit === undefined && Date.now() < end;) await Bun.sleep(50)
-  return { state, models, commands, stderr, exit, lockDuringRun }
+  return { state, models, commands, stderr, exit, leasesDuringRun, lockDuringRun }
 }
 
 describe.skipIf(unavailable !== undefined)("hprof run → generated SDK host → real Pi 1.4.0 (shared identity default)", () => {
-  test("private settings model, base catalog, selected skill and MCP only; base untouched; lock released", async () => {
+  test("private settings model, base catalog, selected skill and MCP only; base untouched; lease released", async () => {
     const f = setup()
     const before = snapshot(f.base)
     const r = await rpcThroughHprof(f)
@@ -121,10 +123,12 @@ describe.skipIf(unavailable !== undefined)("hprof run → generated SDK host →
     expect(spawned).toContain("docs")
     expect(spawned).not.toContain("unused")
     expect(spawned).not.toContain("basesrv")
-    expect(r.lockDuringRun).toBe(true)
+    expect(r.leasesDuringRun).toBe(1) // a session lease is held while Pi runs; the gate itself is free
+    expect(r.lockDuringRun).toBe(false)
     // Termination: hprof forwards SIGTERM to the child and re-raises the native outcome.
     expect(r.exit).toBeDefined()
     expect(fs.existsSync(path.join(f.state, "profiles", "dev", "pi", ".lock"))).toBe(false)
+    expect(fs.readdirSync(path.join(f.state, "profiles", "dev", "pi", "leases"))).toEqual([])
     // Base: identical bytes and listing (no auth.json rewrite, no models-store.json, no sessions).
     expect(snapshot(f.base)).toEqual(before)
     // Private agent dir holds the hprof-owned settings and Pi's private state only.

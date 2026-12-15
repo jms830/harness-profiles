@@ -165,9 +165,12 @@ and OMP retain their documented limited-curation/native-resource caveats, and
 explicit native identity/readiness refusals still apply. Check their plans with
 `hprof plan /absolute/path/profiles.json default <harness> degraded --json`.
 
-Stop affected active profiles before changing their generated resources.
-`VIEW_LOCKED` is not permission to delete a lock: use supported recovery only
-after the owning process exits. Existing sessions are not reconfigured.
+Any number of sessions of one profile can run together, and a launch after
+changing a profile's resources starts the new configuration beside the running
+sessions. Existing sessions are not reconfigured. Explicit `apply`, `remove`
+and `rollback` refuse with `VIEW_IN_USE` while a session runs. `VIEW_LOCKED` is
+not permission to delete a lock: launches and `hprof recover` repair a lock only
+after its owning process exits.
 
 ## 4. Enable the same extensions in ordinary `pi`
 

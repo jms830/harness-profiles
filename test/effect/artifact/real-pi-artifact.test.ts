@@ -188,6 +188,8 @@ const rpcThroughArtifact = async (w: Awaited<ReturnType<typeof world>>) => {
   await response("mcp", 10_000)
   await Bun.sleep(300)
   const lockDuringRun = fs.existsSync(w.lock)
+  const leases = path.join(path.dirname(w.lock), "leases")
+  const leasesDuringRun = fs.existsSync(leases) ? fs.readdirSync(leases).length : 0
   child.kill("SIGTERM")
   for (const end = Date.now() + 15_000; exit === undefined && Date.now() < end;) await Bun.sleep(50)
   const notifications = events.filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => String(e.message))
@@ -198,7 +200,8 @@ const rpcThroughArtifact = async (w: Awaited<ReturnType<typeof world>>) => {
     mcpStatus: notifications.find((n) => /^[A-Za-z0-9_-]+: /.test(n)),
     stderr,
     exit,
-    lockDuringRun
+    lockDuringRun,
+    leasesDuringRun
   }
 }
 
@@ -218,10 +221,12 @@ const expectCommonCuration = (w: Awaited<ReturnType<typeof world>>, r: Awaited<R
   expect(w.requests("sel-http").length).toBeGreaterThan(0)
   expect(new Set(w.requests("sel-http"))).toEqual(new Set([`Bearer synthetic-${store}-sel`]))
   expect(w.requests("excl-http")).toEqual([])
-  // Lock held while the native child ran; SIGTERM forwarded, Pi's 143 mirrored, lock released.
-  expect(r.lockDuringRun).toBe(true)
+  // Session lease held (gate free) while the native child ran; SIGTERM forwarded, Pi's 143 mirrored, lease released.
+  expect(r.leasesDuringRun).toBe(1)
+  expect(r.lockDuringRun).toBe(false)
   expect(r.exit).toEqual({ code: 143, signal: null })
   expect(fs.existsSync(w.lock)).toBe(false)
+  expect(fs.readdirSync(path.join(path.dirname(w.lock), "leases"))).toEqual([])
 }
 
 describe.skipIf(unavailable !== undefined)("compiled hprof artifact → real Pi 1.4.0 (renamed, relocated, poisoned cwd)", () => {

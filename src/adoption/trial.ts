@@ -27,7 +27,7 @@ import { LaunchError } from "../launch/errors.ts"
 import { validateForwarded } from "../launch/invocation.ts"
 import { launchProfile, type NativeOutcome } from "../launch/lifetime.ts"
 import { ViewHost } from "../views/host.ts"
-import { lstat, safeDirectory } from "../views/metadata.ts"
+import { files, lstat, safeDirectory } from "../views/metadata.ts"
 import { removeView, viewLocation } from "../views/transactions.ts"
 
 export class TrialError extends Schema.TaggedError<TrialError>()("TrialError", {
@@ -137,7 +137,7 @@ export const trialProfile = (manifest: Manifest, profile: string, sourceId: stri
           else yield* fs.remove(path.join(view, entry))
         }
       }
-      for (const dir of [plan.privateRoot, path.join(view, "generations"), view, path.dirname(view), path.dirname(path.dirname(view)), path.join(root, "state")]) {
+      for (const dir of [plan.privateRoot, path.join(view, "generations"), files(view).leases, view, path.dirname(view), path.dirname(path.dirname(view)), path.join(root, "state")]) {
         if (!(yield* linkFree(dir))) return unsafe
         if (!(yield* removeIfEmpty(dir))) preserved = true
       }

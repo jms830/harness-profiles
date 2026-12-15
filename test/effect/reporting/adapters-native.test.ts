@@ -10,14 +10,10 @@ import * as fs from "node:fs"
 import { createServer, type Server } from "node:http"
 import * as os from "node:os"
 import * as path from "node:path"
+import { CLAUDE } from "../support/claude-binaries.ts"
 
 const main = path.resolve(import.meta.dir, "../../../src/main.ts")
 const OMP = process.env.HPROF_OMP_BIN ?? "/tmp/hprof-omp/npm/node_modules/.bin/omp"
-const CLAUDE = [
-  path.join(os.homedir(), ".local/share/claude/versions/2.1.333"),
-  path.join(os.homedir(), ".nvm/versions/node/v20.10.0/bin/claude"),
-  path.join(os.homedir(), ".bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js")
-].filter((p) => fs.existsSync(p))
 if (!fs.existsSync(OMP)) console.warn(`reporting/adapters-native: OMP part skipped — no OMP 19.4.1 at ${OMP} (set HPROF_OMP_BIN)`)
 
 const roots: Array<string> = []

@@ -32,7 +32,14 @@ export const start = (args: ReadonlyArray<string>, command: ReadonlyArray<string
   const stderrDone = pump(child.stderr, (text) => { stderr += text })
   return {
     child,
-    waitFor: (needle: string) => new Promise<void>((resolve) => stdout.includes(needle) ? resolve() : waiters.push([needle, resolve])),
+    // Rejects (with the child's stderr) if it exits first, instead of hanging until the test timeout.
+    waitFor: (needle: string) => Promise.race([
+      new Promise<void>((resolve) => stdout.includes(needle) ? resolve() : waiters.push([needle, resolve])),
+      child.exited.then(async (status) => {
+        await Promise.all([stdoutDone, stderrDone])
+        if (!stdout.includes(needle)) throw new Error(`exited ${status} before printing ${JSON.stringify(needle)}: ${stderr}`)
+      })
+    ]),
     finished: async () => {
       const status = await child.exited
       await Promise.all([stdoutDone, stderrDone])

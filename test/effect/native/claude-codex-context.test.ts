@@ -61,7 +61,7 @@ describe("Claude Code context", () => {
     expect(Result.isFailure(Schema.decodeUnknownResult(ClaudeContextPolicy)({ configDir: "rel" }))).toBe(true)
   })
 
-  test("shared: model snapshot from base, root left unset, curated flags, plugin manifest; nothing secret read", async () => {
+  test("shared: base model observed (not stored in settings), root left unset, curated flags, plugin manifest; nothing secret read", async () => {
     const w = claudeWorld({ model: "base-model", permissions: { allow: ["SECRET-RULE"] } })
     const d = await describeWorld(w)
     expect(d).toMatchObject({ route: "shared-native-root", readiness: "ready", selection: "degraded" })
@@ -74,7 +74,7 @@ describe("Claude Code context", () => {
     expect(c.success.rootValue).toBeNull()
     expect(c.success.args).toEqual(["--setting-sources", "", "--settings", { generated: "settings.json" }, "--plugin-dir", { generated: "" }, "--strict-mcp-config"])
     expect(d.modelVisibleSkills).toBe("profile-only")
-    expect(c.success.settings).toEqual({ permissions: { additionalDirectories: [], deny: ["Skill(doctor)"] }, enabledPlugins: Object.fromEntries(CLAUDE_BUILTIN_PLUGINS.map((name) => [`${name}@builtin`, false])), model: "base-model" })
+    expect(c.success.settings).toEqual({ permissions: { additionalDirectories: [], deny: ["Skill(doctor)"] }, enabledPlugins: Object.fromEntries(CLAUDE_BUILTIN_PLUGINS.map((name) => [`${name}@builtin`, false])) })
     expect(c.success.env).toEqual({ CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" })
     expect(c.success.args).not.toContain("--bare")
     expect(c.success.args).not.toContain("--safe-mode")

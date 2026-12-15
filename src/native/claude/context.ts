@@ -227,7 +227,7 @@ const LIMITS_SHARED = [
   "Native state is shared, not private: history, projects, todos, ~/.claude.json and transcripts stay under the base config dir.",
   "User, project and local settings files are not loaded (--setting-sources ''); profile settings come only from the generated settings.json. Managed policy settings still apply.",
   "Native command isolation is not provided: explicit built-in user commands remain available. Managed settings/hooks remain enforced; claude.ai connectors and --resume are not verified.",
-  "Model preference is a snapshot of base settings.json `model` taken when the profile is applied; re-apply to pick up base changes.",
+  "Without a profile model, the base settings.json `model` is read at each launch and passed as ANTHROPIC_MODEL (a forwarded --model still wins); it is not stored in the profile's settings.",
   "Refresh locking is source-verified on 2.1.74 only; Keychain naming was observed identical on 2.1.178 and 2.1.333."
 ]
 const LIMITS_ISOLATED = [
@@ -386,7 +386,10 @@ export const claudeLaunchContribution = (
   const settings = {
     permissions: { additionalDirectories: [], ...(profileOnly ? { deny: ["Skill(doctor)"] } : {}) },
     ...(profileOnly ? { enabledPlugins: Object.fromEntries(CLAUDE_BUILTIN_PLUGINS.map((name) => [`${name}@builtin`, false])) } : {}),
-    ...(description.settings.model.value !== null ? { model: description.settings.model.value } : {})
+    // Only a profile-declared model is part of the profile's settings. The base model is read at each
+    // launch and supplied as ANTHROPIC_MODEL (launch/contributor.ts), so a base `/model` change never
+    // alters the profile's owned settings or its plan id, and sessions with different models can share a view.
+    ...(description.settings.model.from === "profile" && description.settings.model.value !== null ? { model: description.settings.model.value } : {})
   }
   return Result.succeed({
     executable: input.target.executable,
