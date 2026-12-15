@@ -50,7 +50,7 @@ Requested MCP selection is refused (`OMP_MCP_UNSUPPORTED`). Duplicate granted na
 2. **Qualify grants by OMP itself before any apply or spawn.** A temporary directory with the same links and an overlay adding `includeSkills = grants` is listed with `omp skill list <cwd> --json` in the launch environment. Every grant must be present, and its realpath must be the canonical bundle. Otherwise the launch is refused with `OMP_GRANT_UNAVAILABLE` (would not load, or a non-canonical copy) or `OMP_QUALIFICATION_FAILED`. This runs at launch, not at plan time, because the listing opens OMP's databases just as the session does.
 3. Spawn `omp [prefixArgs] --config <generation>/hprof-omp.yml --skills=<names> <forwarded>`.
 
-Forwarding allowlist: `--model`, `--thinking`, `--mode` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume`, `--append-system-prompt`, `--system-prompt` and all OMP subcommands.
+Forwarding allowlist: `--model`, `--thinking`, `--mode`, `--session-id` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume`, `--append-system-prompt`, `--system-prompt` and all OMP subcommands.
 
 **Profile prompt.** The profile prompt (`prompt.omp`, else the shared `prompt`) is written to `<generation>/hprof-profile-prompt.md` and passed as `--append-system-prompt <that file>` after the skill filter. Measured on OMP **19.6.1**, linux-x64, installed binary, 2026-12-15, with `omp -p --no-session --no-skills <flags> "<question>"` (one model request per case, outside the test suite). File a holds a marker instruction, file b a second marker, file s a base marker:
 
@@ -65,6 +65,18 @@ Forwarding allowlist: `--model`, `--thinking`, `--mode` (valued); `--print`/`-p`
 | `--system-prompt <s> --append-system-prompt <a>`, and the reverse order | both markers in both orders: `--system-prompt` does not displace the appended text |
 
 So hprof passes exactly one `--append-system-prompt`, and the inventory refuses a forwarded one with a reason. hprof writes the file with the generation before the spawn, so the missing-path case is not reachable from a launch. `--system-prompt` stays outside the forwarding allowlist as before; the last row says it could be passed without losing the profile prompt, which this change does not do. Not measured: versions before 19.6.1, and where the appended text sits relative to OMP's default prompt and context files.
+
+**Fixed session id.** `--session-id <lowercase UUID>` is forwarded unchanged. Measured on OMP **19.6.1**, linux-x64, 2026-12-15, with `omp -p --no-skills --session-id <id> "<question>"` in an empty directory (one model request per case):
+
+| Case | Result |
+| --- | --- |
+| new id, "remember the word" | exit 0; a session is stored under the id |
+| same id again, "which word" | the word: the session is reopened with its history |
+| same id again with a different `--skills=` filter and an `--append-system-prompt` file | the word and the file's marker: launch-time skills and prompt apply to a reopened session |
+| `not-a-uuid`, or an uppercase UUID | exit 1, "is not a lowercase UUID" |
+| a new id together with `--no-session` | exit 0 |
+
+So a reopened session runs under the profile as it is at that launch, not as it was when the session started; its earlier turns stay in its history. hprof neither creates nor checks the id. Not measured: a reopened session's by-name skill loading, and `--resume`/`--continue`, which stay refused.
 
 ## Tests at this commit
 

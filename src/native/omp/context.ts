@@ -52,7 +52,7 @@ export const OMP_SUBCOMMANDS: ReadonlyArray<string> = [
   "secrets", "size-bench", "wm-bench"
 ]
 export const OMP_FORWARDABLE = {
-  valued: ["--model", "--thinking", "--mode"],
+  valued: ["--model", "--thinking", "--mode", "--session-id"],
   flags: ["--print", "-p", "--no-session", "--offline", "--no-ui", "--help", "-h", "--version", "-v"]
 } as const
 
