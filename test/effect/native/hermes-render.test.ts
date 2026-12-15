@@ -123,6 +123,46 @@ describe("hprof render hermes", () => {
   })
 })
 
+/** A profile whose config gains `skills.create_dir` (relative to HERMES_HOME) holding a same-named copy of `alpha`, and `hermes-agent` in skills.disabled. */
+const withCreateDir = () => {
+  const w = fresh({ granted: ["alpha", "hermes-agent"] })
+  const skill = (dir: string, name: string, description: string) => {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n`)
+  }
+  skill(path.join(w.skills, "hermes-agent"), "hermes-agent", "fixture hermes-agent")
+  skill(path.join(w.hermes, "agent-skills", "alpha"), "alpha", "create_dir copy")
+  const configFile = path.join(w.hermes, "config.yaml")
+  const config = parseYaml(fs.readFileSync(configFile, "utf8"))
+  config.skills.create_dir = "agent-skills"
+  config.skills.disabled = ["delta", "hermes-agent"]
+  fs.writeFileSync(configFile, stringifyYaml(config))
+  return w
+}
+
+describe("hprof render hermes: skills.create_dir tier", () => {
+  test("a same-named skill in create_dir outranks an external grant; hermes-agent is never disableable", () => {
+    const w = withCreateDir()
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants.map((g: any) => [g.id, g.afterApply])).toEqual([["alpha", "shadowed-by-create-dir"], ["hermes-agent", "listed"]])
+    expect(r.grants[0].detail).toMatch(/skills\.create_dir wins/)
+    expect(r.createDir).toEqual({ raw: "agent-skills", dir: path.join(w.hermes, "agent-skills"), count: 1, shadows: ["alpha"] })
+    // create_dir is modelled, so it is not listed as an unknown skills key and its path is not echoed there.
+    expect(r.omitted.skillsKeys.map((k: any) => k.key)).toEqual(["hub_token", "inline_shell"])
+    expect(r.notes.join("\n")).toMatch(/skills\.create_dir exists in Hermes 1\.0\.4/)
+  })
+
+  test("without create_dir the field is null; a value equal to the local skills dir counts as unset", () => {
+    const w = fresh()
+    expect(json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json")).createDir).toBeNull()
+    const configFile = path.join(w.hermes, "config.yaml")
+    const config = parseYaml(fs.readFileSync(configFile, "utf8"))
+    config.skills.create_dir = "skills"
+    fs.writeFileSync(configFile, stringifyYaml(config))
+    expect(json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json")).createDir).toBeNull()
+  })
+})
+
 describe("hprof render with local bindings (E22)", () => {
   test("canonical paths come from the bindings file and every origin is named; no bindings → no binding fields", () => {
     const w = fresh()
@@ -190,8 +230,8 @@ const hermesDiscovery = (home: string): Record<string, string> => {
     const r = Bun.spawnSync([hermesPython, "-c", [
       "import sys, json",
       `sys.path.insert(0, ${JSON.stringify(hermesInstall)})`,
-      "from tools.skills_tool import _find_all_skills",
-      "print(json.dumps({s['name']: s['description'] for s in _find_all_skills()}))"
+      "from tools.skills_tool import find_all_skills",
+      "print(json.dumps({s['name']: s['description'] for s in find_all_skills()}))"
     ].join("\n")], {
       cwd: scratch,
       env: { PATH: "/usr/bin:/bin", HOME: scratch, HERMES_HOME: home, PYTHONDONTWRITEBYTECODE: "1" },
@@ -209,7 +249,10 @@ describe.skipIf(hermesSkip !== undefined)("real Hermes discovery agrees with the
   test("current config: whole-store mount exposes ungranted skills; applied fragment: predicted grant effects hold", () => {
     const w = fresh()
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json", "--runtime", path.join(os.homedir(), ".local", "bin", "hermes")))
-    expect(r.runtime).toMatchObject({ source: "package-metadata", qualified: true, version: "0.17.0" })
+    // The runtime version is deliberately not asserted: this install's pyproject.toml says 0.0.0 (the
+    // version comes from the release tag) and `~/.local/bin/hermes` is a launcher outside the layout
+    // `hermesRuntime` recognizes, so it reports `unrecognized`. Version sourcing is an open question.
+    expect(r.runtime.qualifiedAgainst).toBe("1.0.4")
     // Negative control on the CURRENT config: the store mount really exposes s1/s2 to Hermes.
     const copy = path.join(w.root, "profile-copy")
     fs.cpSync(w.hermes, copy, { recursive: true })
@@ -237,5 +280,21 @@ describe.skipIf(hermesSkip !== undefined)("real Hermes discovery agrees with the
     expect(after["local-only"]).toBe("fixture local-only")
     // The original fixture profile was never touched.
     expect(fs.readFileSync(path.join(w.hermes, "config.yaml"), "utf8")).toContain(w.store)
+  }, 60_000)
+})
+
+describe.skipIf(hermesSkip !== undefined)("real Hermes agrees with the create_dir and essential-skill predictions", () => {
+  test("create_dir copy wins over the external grant; hermes-agent stays listed while disabled", () => {
+    const w = withCreateDir()
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    const copy = path.join(w.root, "profile-copy")
+    fs.cpSync(w.hermes, copy, { recursive: true })
+    const configFile = path.join(copy, "config.yaml")
+    const config = parseYaml(fs.readFileSync(configFile, "utf8"))
+    config.skills.external_dirs = parseYaml(r.fragment.text).skills.external_dirs
+    fs.writeFileSync(configFile, stringifyYaml(config))
+    const after = hermesDiscovery(copy)
+    expect(after.alpha).toBe("create_dir copy")
+    expect(after["hermes-agent"]).toBe("fixture hermes-agent")
   }, 60_000)
 })

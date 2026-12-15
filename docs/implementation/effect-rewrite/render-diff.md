@@ -21,49 +21,55 @@ Code: `src/native/hermes/render-common.ts`, `src/native/hermes/render.ts`,
 
 ## Hermes
 
-Qualified against the **locally installed Hermes Agent 0.17.0** (`~/.hermes/hermes-agent`, git
-`v2026.4.16-8495-g5de8a8fbe`), by reading its source only. an external contributor's Hermes 0.23.3 notes are prior
-external evidence, not local receipts, and they differ: this version has no `skills.create_dir` and
-no project/cwd skill scan.
+Qualified against **Hermes Agent v1.0.4** (`~/.hermes/hermes-agent`, tag `v1.0.4`, commit
+`3158e0779add`), by reading its source only. an external contributor's Hermes 0.23.3 notes are prior
+external evidence, not local receipts. Re-read against v1.0.4, the earlier 0.17.0 statements that
+there is no `skills.create_dir` and no project/cwd skill scan no longer hold.
 
-| Native fact (0.17.0) | Source |
+| Native fact (v1.0.4) | Source |
 |---|---|
-| Profile = HERMES_HOME dir (`~/.hermes`, `~/.hermes/profiles/<name>`); `config.yaml` and `skills/` inside | `hermes_constants.py:663-674`, `hermes_cli/profiles.py:244-336` |
-| `skills.external_dirs`: string or list; `~` and `${VAR}` expanded; relative to HERMES_HOME; must exist; the local skills dir is skipped | `agent/skill_utils.py:416-496` |
-| A single skill folder is a valid entry (the walk yields its root `SKILL.md`); `.hub`, `.archive` and support dirs are excluded | `agent/skill_utils.py:27-50, 696-722` |
-| Local `skills/` is scanned first, then external dirs in order; the first name wins | `tools/skills_tool.py:603-650` |
-| `skills.disabled` and `skills.platform_disabled.<platform>` hide by name | `agent/skill_utils.py:353-388` |
-| Curator eligibility is name-based (agent-created = not bundled or hub) | `tools/skill_usage.py:415-440` |
-| `hermes --version` is **not** read-only: it writes `.update_check` and logs into HERMES_HOME and runs a git update check | `hermes_cli/banner.py:295-360` (`.update_check`/`logs` observed in a disposable HERMES_HOME) |
+| Profile = HERMES_HOME dir (`~/.hermes`, `~/.hermes/profiles/<name>`); `config.yaml` and `skills/` inside | `hermes_constants.py:249-256, 1607-1614`, `hermes_cli/profiles.py:443` |
+| `skills.external_dirs`: string or list; `~` and `${VAR}` expanded; relative to HERMES_HOME; must exist; the local skills dir is skipped | `agent/skill_utils.py:292-328` |
+| A single skill folder is a valid entry (the walk yields its root `SKILL.md`); `.hub`, `.archive`, `.curator_backups`, `.locks` and support dirs are excluded | `agent/skill_utils.py:28-36, 873-903` |
+| Precedence, lowest tier wins: trusted project > local `skills/` > `skills.create_dir` > `skills.external_dirs`; two different skills with one name inside a tier are ambiguous (neither loads by that name), not first-wins | `agent/skill_utils.py:363-385, 413-424, 434-469` |
+| `skills.create_dir`: where agent-written skills go; need not exist; a value equal to the local skills dir counts as unset | `agent/skill_utils.py:331-348` |
+| Project tier: `<git root>/.hermes/skills` and `.agents/skills`, only for a cwd in a root listed in `skills.trusted_project_dirs` (session-dependent) | `agent/skill_utils.py:472-561` |
+| `skills.disabled` ∪ `skills.platform_disabled.<current platform>` hide by name; `hermes-agent` is never disableable; list-valued keys given as a JSON-array string are parsed | `agent/skill_utils.py:238-279`, `tools/skills_tool.py:392-461` |
+| Curator scans only the local `skills/` (external dirs skipped) and manages only `created_by: agent` records | `tools/skill_usage.py:219-241, 294-301` |
+| `hermes --version` is **not** read-only: it runs a synchronous update check (git, network) that writes under HERMES_HOME | `hermes_cli/_startup_fast.py:231-287`, `hermes_cli/source_check.py:623-700` |
 
 What the render produces:
 - **Fragment:** `skills.external_dirs` lists one canonical absolute skill folder per grant. The
   export is independent: no hprof state paths are used (Option A).
 - **Per grant:** whether it is mounted now, and its effect after applying the fragment: `listed`,
-  `shadowed-by-local`, `disabled` or `disabled-on-platform`.
+  `shadowed-by-local`, `shadowed-by-create-dir`, `disabled` or `disabled-on-platform`.
 - **Diff:** add, remove and keep for each `external_dirs` entry, classified as single-skill,
   store, missing, env-reference or local.
 - **Negative controls:** a whole-store mount is reported as an A1 violation, and `${VAR}` entries
   as unknown exposure.
 - **Not strict, with reasons:** local, bundled, hub and agent skills always load, and `disabled` is
   not an allowlist.
-- **Curator:** its effect on external mounts is not established, so pinning is advised.
+- **Curator:** external single-skill mounts are outside its scan.
+- **Not predicted (stated in the output notes):** the project tier, same-tier name collisions,
+  list-valued keys given as JSON-array strings, and frontmatter `platforms:`/`environments:`/
+  `requires_apps:` visibility gates.
 
 Redaction: only `skills.external_dirs`, `disabled` and `platform_disabled` values are shown. Other
 `skills.*` keys show booleans and numbers only. Other top-level keys appear by name only. The
 version comes from `pyproject.toml` package metadata, never by running `hermes`.
 
 **Real native cross-check** (installed Hermes discovery code). The test runs Hermes' own
-`tools.skills_tool._find_all_skills` against a disposable **copy** of the fixture profile, with a
-temp HOME and `PYTHONDONTWRITEBYTECODE=1`. Nothing was written to the install (its `.git/FETCH_HEAD`
-and the pre-existing `.install_method` are dated 2026-06-25).
+`tools.skills_tool.find_all_skills` against a disposable **copy** of the fixture profile, with a
+temp HOME and `PYTHONDONTWRITEBYTECODE=1`; the install is only read.
 - The current config's whole-store mount really exposes `s1` and `s2`.
 - After the test applies the rendered fragment, every predicted effect matches Hermes:
   - `listed` grants appear with their canonical description;
   - the `shadowed-by-local` grant appears with the local copy's description;
   - the `disabled` grant is absent;
   - `local-only` stays;
-  - `.archive` content never appears.
+  - `.archive` content never appears;
+  - a same-named skill in `skills.create_dir` wins over the external grant (`shadowed-by-create-dir`),
+    and `hermes-agent` stays listed even when named in `skills.disabled`.
 
 ## Orca
 
@@ -115,7 +121,9 @@ has no binding fields (tested).
 
 ## Limits
 
-- The Hermes semantics are bounded to 0.17.0 source. Other versions are reported as `unqualified`.
+- The Hermes semantics are bounded to v1.0.4 source. Other versions are reported as `unqualified`.
+  The installed v1.0.4 reports `0.0.0` in `pyproject.toml`, so the render currently reports its
+  runtime as unqualified; where the version should come from is an open question.
 - MCP selections are not rendered for Hermes or Orca in this slice, and the targets' MCP config is
   not inspected.
 - `platform_disabled` is reported per messaging platform. The CLI discovery context has none.
