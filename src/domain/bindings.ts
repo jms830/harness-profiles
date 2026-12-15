@@ -54,7 +54,8 @@ const PromptLocal = strict({
   file: Schema.optionalKey(Local),
   pi: Schema.optionalKey(PromptFileLocal),
   claude: Schema.optionalKey(PromptFileLocal),
-  codex: Schema.optionalKey(PromptFileLocal)
+  codex: Schema.optionalKey(PromptFileLocal),
+  omp: Schema.optionalKey(PromptFileLocal)
 })
 
 export const LocalBindings = strict({
@@ -117,7 +118,7 @@ const NATIVE_SLOTS: ReadonlyArray<ReadonlyArray<string>> = [["pi", "baseAgentDir
  * moved prompt file as `null` (declared, bound elsewhere): without it, a missing binding would
  * silently drop the prompt instead of failing with BINDINGS_MISSING.
  */
-export const PROMPT_SLOTS: ReadonlyArray<ReadonlyArray<string>> = [["file"], ["pi", "file"], ["claude", "file"], ["codex", "file"]]
+export const PROMPT_SLOTS: ReadonlyArray<ReadonlyArray<string>> = [["file"], ["pi", "file"], ["claude", "file"], ["codex", "file"], ["omp", "file"]]
 const isPromptSlot = (segments: ReadonlyArray<string>) => segments[0] === "profiles" && segments[2] === "prompt"
 const promptSlotsOf = (data: Json, value: (leaf: unknown) => boolean): Array<ReadonlyArray<string>> =>
   Object.keys(isObject(data.profiles) ? data.profiles : {}).flatMap((id) =>

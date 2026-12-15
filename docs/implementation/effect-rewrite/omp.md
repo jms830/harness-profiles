@@ -52,17 +52,19 @@ Requested MCP selection is refused (`OMP_MCP_UNSUPPORTED`). Duplicate granted na
 
 Forwarding allowlist: `--model`, `--thinking`, `--mode` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume`, `--append-system-prompt`, `--system-prompt` and all OMP subcommands.
 
-**Profile prompt.** A shared profile prompt is written to `<generation>/hprof-profile-prompt.md` and passed as `--append-system-prompt <that file>` after the skill filter. Measured on OMP **19.6.1**, linux-x64, installed binary, 2026-12-15, with `omp -p --no-session --no-skills <flag> "<ask for the markers>"` (one model request per case, outside the test suite):
+**Profile prompt.** The profile prompt (`prompt.omp`, else the shared `prompt`) is written to `<generation>/hprof-profile-prompt.md` and passed as `--append-system-prompt <that file>` after the skill filter. Measured on OMP **19.6.1**, linux-x64, installed binary, 2026-12-15, with `omp -p --no-session --no-skills <flags> "<question>"` (one model request per case, outside the test suite). File a holds a marker instruction, file b a second marker, file s a base marker:
 
 | Arguments | Model's answer |
 | --- | --- |
-| `--append-system-prompt <file a>` | marker from a |
-| `--append-system-prompt=<file a>` | marker from a |
+| `--append-system-prompt <a>` | marker from a |
+| `--append-system-prompt=<a>` | marker from a |
 | `--append-system-prompt '<inline text of a>'` | marker from a |
-| `--append-system-prompt <file a> --append-system-prompt <file b>` | marker from b only: the last occurrence wins |
-| `--append-system-prompt <path that does not exist>` | no marker, exit 0, no warning: the path is taken as text |
+| `--append-system-prompt <a>`, asked whether its prompt also carries tool instructions (read, edit, bash) | marker from a, and yes: OMP's default prompt is still there |
+| `--append-system-prompt <a> --append-system-prompt <b>` | marker from b only: the last occurrence wins |
+| `--append-system-prompt <path that does not exist>`, asked to quote the line containing the file name | the path itself, exit 0, no warning: a value that is not an existing file is used as text |
+| `--system-prompt <s> --append-system-prompt <a>`, and the reverse order | both markers in both orders: `--system-prompt` does not displace the appended text |
 
-So hprof passes exactly one, and the inventory refuses a forwarded `--append-system-prompt`, `--system-prompt` or `--system-prompt-template`. hprof writes the file with the generation before the spawn, so the missing-path case is not reachable from a launch. Not measured: versions before 19.6.1, and the position of the text relative to OMP's own context files.
+So hprof passes exactly one `--append-system-prompt`, and the inventory refuses a forwarded one with a reason. hprof writes the file with the generation before the spawn, so the missing-path case is not reachable from a launch. `--system-prompt` stays outside the forwarding allowlist as before; the last row says it could be passed without losing the profile prompt, which this change does not do. Not measured: versions before 19.6.1, and where the appended text sits relative to OMP's default prompt and context files.
 
 ## Tests at this commit
 

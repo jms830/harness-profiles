@@ -62,8 +62,7 @@ describe("profile prompt manifest surface", () => {
       [{ text: "bell\u0007" }, "control characters other than newline and tab"],
       [{ text: "lone \ud800 surrogate" }, "well-formed Unicode"],
       [{ text: "x".repeat(60_001) }, "longer than 60000 characters"],
-      [{ file: "relative/prompt.md" }, "machine-local absolute path"],
-      [{ omp: { text: MARKER } }, ""]
+      [{ file: "relative/prompt.md" }, "machine-local absolute path"]
     ]
     for (const [prompt, expected] of cases) {
       const message = issue(v2(prompt).data)
@@ -202,6 +201,10 @@ describe("profile prompt planning", () => {
     expect(others.prompt).toBeUndefined()
     expect(others.generated).toEqual([])
     expect(others.launch && "args" in others.launch ? others.launch.args : others.launch).not.toContain("--append-system-prompt")
+    // prompt.omp replaces the shared value for OMP only.
+    const own = await plan(withOmp({ text: MARKER, omp: { text: "OMP only." } }).file, "omp")
+    expect(own.prompt).toMatchObject({ origin: "omp", characters: 9 })
+    expect(own.generated).toEqual([{ relative: "hprof-profile-prompt.md", content: "OMP only." }])
   })
 
   test("a file is read at plan time: BOM dropped, edits change the plan id, the path is reported", async () => {

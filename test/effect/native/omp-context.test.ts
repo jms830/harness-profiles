@@ -41,10 +41,9 @@ describe("OMP context", () => {
     expect(prompted.success.generated).toEqual([{ relative: "hprof-profile-prompt.md", content: "Review first." }])
     const plain = ompLaunchContribution(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }), target)
     expect(Result.isSuccess(plain) && plain.success.generated).toEqual([])
-    for (const args of [["--append-system-prompt", "x"], ["--system-prompt", "x"], ["--system-prompt-template", "x"]]) {
-      const forwarded = validateForwarded("omp", args)
-      expect(Result.isFailure(forwarded) && forwarded.failure.message).toContain("profile's prompt")
-    }
+    const forwarded = validateForwarded("omp", ["--append-system-prompt", "x"])
+    expect(Result.isFailure(forwarded) && forwarded.failure.message).toContain("profile's prompt")
+    expect(Result.isFailure(validateForwarded("omp", ["--system-prompt", "x"]))).toBe(true)
     expect(refused({ grants: [...grants, { name: "alpha", id: "alpha2", path: "/other/alpha" }], mcpRequested: [], version: "19.4.1" })).toBe("OMP_GRANT_NAME_DUPLICATE")
   })
 

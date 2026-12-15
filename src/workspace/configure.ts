@@ -83,7 +83,7 @@ export const previewConfiguration = Effect.fnUntraced(function*(file: string, pr
         const wanted = slot.reduce<any>((node, key) => (node && typeof node === "object" ? node[key] : undefined), declared)
         if (holder && typeof holder === "object" && holder.file !== undefined && wanted !== null) delete holder.file
       }
-      for (const harness of ["pi", "claude", "codex"]) if (profile.prompt[harness] && Object.keys(profile.prompt[harness]).length === 0) delete profile.prompt[harness]
+      for (const harness of ["pi", "claude", "codex", "omp"]) if (profile.prompt[harness] && Object.keys(profile.prompt[harness]).length === 0) delete profile.prompt[harness]
       if (Object.keys(profile.prompt).length === 0) delete profile.prompt
     }
     const binding = yield* Effect.fromResult(validateBindings(next))

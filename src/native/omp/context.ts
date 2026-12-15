@@ -26,10 +26,11 @@
  * Not curated here (stated, not claimed): extensions, MCP, rules, context
  * files, hidden-skill prompt semantics, direct file reads.
  *
- * Profile prompt (OMP 19.6.1, linux-x64, one model request per case): OMP appends the
- * value of `--append-system-prompt` after its default prompt, reading an existing path as
- * a file. It keeps only the last occurrence, so hprof passes one (the generation's
- * PROFILE_PROMPT_FILE) and the inventory refuses a forwarded one.
+ * Profile prompt (OMP 19.6.1, linux-x64, one model request per case): the value of
+ * `--append-system-prompt` reaches the model alongside OMP's default prompt; an existing
+ * path is read as a file, any other value is used as text. OMP keeps only the last
+ * occurrence, so hprof passes one (the generation's PROFILE_PROMPT_FILE) and the
+ * inventory refuses a forwarded one.
  */
 import { Effect, Result, Schema } from "effect"
 import { execFile } from "node:child_process"
@@ -99,7 +100,7 @@ const LIMITS = [
   "Skills: native exact-name allowlist (--skills) over OMP's own discovery plus a per-invocation custom directory holding only the granted canonical bundles; ungranted and shadowed copies are not listed (observed 19.4.1). Hidden (hide/disable-model-invocation) granted skills are still offered as commands.",
   "Grants are qualified at launch with `omp skill list` in the same context: a granted name that OMP would not load (ignoredSkills, disabled skill:<name>, skills.enabled=false) or would resolve to a non-canonical copy refuses the launch.",
   "Not curated: extensions, MCP servers, rules, context files and direct file reads remain OMP's ordinary behaviour; requested MCP selection is refused for OMP.",
-  "Profile prompt: appended after OMP's default prompt with --append-system-prompt <generation file>; a forwarded --append-system-prompt or --system-prompt is refused, because OMP keeps only the last one. Measured by hand on OMP 19.6.1 (linux-x64); it needs a model request, so the test suite covers the arguments and the file, not the model's view.",
+  "Profile prompt: added to OMP's default prompt with --append-system-prompt <generation file>; a forwarded --append-system-prompt is refused, because OMP keeps only the last one. Measured by hand on OMP 19.6.1 (linux-x64); it needs a model request, so the test suite covers the arguments and the file, not the model's view.",
   "Tested on OMP 19.4.1 (darwin-arm64, published package matching tag v19.4.1) and on 19.4.8 and 19.4.9 (linux-x64, installed binary); other versions are launched but unverified. By-name loading under the filter was measured on Linux x86_64 at 19.4.8 and 19.4.9 (a filtered-out skill:// read is refused); it is not covered by the test suite because it needs a model request."
 ]
 
