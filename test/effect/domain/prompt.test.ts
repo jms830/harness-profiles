@@ -62,7 +62,8 @@ describe("profile prompt manifest surface", () => {
       [{ text: "bell\u0007" }, "control characters other than newline and tab"],
       [{ text: "lone \ud800 surrogate" }, "well-formed Unicode"],
       [{ text: "x".repeat(60_001) }, "longer than 60000 characters"],
-      [{ file: "relative/prompt.md" }, "machine-local absolute path"]
+      [{ file: "relative/prompt.md" }, "machine-local absolute path"],
+      [{ hermes: { text: MARKER } }, ""]
     ]
     for (const [prompt, expected] of cases) {
       const message = issue(v2(prompt).data)
