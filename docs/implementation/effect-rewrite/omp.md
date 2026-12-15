@@ -72,7 +72,8 @@ So hprof passes exactly one `--append-system-prompt`, and the inventory refuses 
 | --- | --- |
 | new id, "remember the word" | exit 0; a session is stored under the id |
 | same id again, "which word" | the word: the session is reopened with its history |
-| same id again with a different `--skills=` filter and an `--append-system-prompt` file | the word and the file's marker: launch-time skills and prompt apply to a reopened session |
+| same id again with an `--append-system-prompt` file | the word and the file's marker: the launch-time prompt applies to a reopened session |
+| new id with `--skills=ponytail`, then the same id with `--skills=tdd`, each asked for its skill names | `ponytail`, then `tdd`: the launch-time skill filter applies to a reopened session |
 | `not-a-uuid`, or an uppercase UUID | exit 1, "is not a lowercase UUID" |
 | a new id together with `--no-session` | exit 0 |
 
