@@ -343,13 +343,13 @@ export const composeOmp = Effect.fnUntraced(function*(input: {
   readonly target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> }
   readonly grants: ReadonlyArray<OmpGrant>
   readonly mcp: ReadonlyArray<SelectedMcpServer>
-  /** A profile prompt applies to OMP (refused: no verified prompt channel). */
-  readonly promptRequested?: boolean
+  /** Resolved profile prompt text (domain/prompt.ts), appended to OMP's default prompt. */
+  readonly prompt?: string
 }) {
   const versions = yield* NativeVersion
   const version = yield* versions.read(input.target.executable, input.target.prefixArgs)
-  const nativeContext = describeOmpContext({ grants: input.grants, mcpRequested: input.mcp.map((s) => s.name), promptRequested: input.promptRequested === true, version })
-  const contribution = ompLaunchContribution(nativeContext, input.target)
+  const nativeContext = describeOmpContext({ grants: input.grants, mcpRequested: input.mcp.map((s) => s.name), version })
+  const contribution = ompLaunchContribution(nativeContext, input.target, input.prompt)
   if (Result.isFailure(contribution)) {
     return { nativeContext, settings: {}, generated: [], launch: { refused: { code: contribution.failure.code, message: contribution.failure.message } }, limitations: nativeContext.limitations } satisfies OmpComposition
   }
@@ -358,7 +358,7 @@ export const composeOmp = Effect.fnUntraced(function*(input: {
     nativeContext,
     // Inert hprof metadata in the private root: OMP runs on its ordinary context.
     settings: {},
-    generated: [],
+    generated: c.generated,
     launch: { executable: c.executable, args: c.args, env: c.env, envNames: c.envNames, ...versionNotices("OMP", nativeContext.version) },
     limitations: nativeContext.limitations
   } satisfies OmpComposition

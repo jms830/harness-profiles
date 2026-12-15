@@ -26,7 +26,9 @@ export const ompInventory: NativeArgInventory = {
     pass(["--offline"], "none", "offline mode"),
     pass(["--no-ui"], "none", "UI"),
     pass(["--help", "-h"], "none", "informational"),
-    pass(["--version", "-v"], "none", "informational")
+    pass(["--version", "-v"], "none", "informational"),
+    { names: ["--append-system-prompt"], arity: "one", class: "refuse", reason: "OMP keeps only the last --append-system-prompt, so a forwarded one would replace the profile prompt; put the text in the profile's prompt" },
+    { names: ["--system-prompt", "--system-prompt-template"], arity: "one", class: "refuse", reason: "replaces OMP's default prompt for the run; put added instructions in the profile's prompt" }
   ],
   subcommands: [{
     names: OMP_SUBCOMMANDS,

@@ -44,7 +44,7 @@ Everything after the first `--` that the harness accepts is forwarded unless its
 | Claude Code | `--append-system-prompt-file` | Passes through; Claude Code combines it natively (2.1.283 and later). |
 | Claude Code | `--system-prompt`, `--system-prompt-file` | Replace Claude Code's default prompt only; the profile append stays (probed on 2.1.346). |
 | Codex | `-c`/`--config developer_instructions=…` | Merged into the one overlay after the profile prompt and skill references (the caller's last value). |
-| OMP | any | A shared profile prompt refuses the launch (`OMP_PROMPT_UNSUPPORTED`). |
+| OMP | `--append-system-prompt`, `--system-prompt`, `--system-prompt-template` | Refused: OMP keeps only the last `--append-system-prompt`, so a forwarded one would replace the profile prompt (measured on 19.6.1). |
 
 Without a profile prompt, these flags behave as before. On Claude Code v2, a forwarded `--append-system-prompt` is then the only one and passes unchanged.
 

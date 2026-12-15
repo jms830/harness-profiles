@@ -50,7 +50,19 @@ Requested MCP selection is refused (`OMP_MCP_UNSUPPORTED`). Duplicate granted na
 2. **Qualify grants by OMP itself before any apply or spawn.** A temporary directory with the same links and an overlay adding `includeSkills = grants` is listed with `omp skill list <cwd> --json` in the launch environment. Every grant must be present, and its realpath must be the canonical bundle. Otherwise the launch is refused with `OMP_GRANT_UNAVAILABLE` (would not load, or a non-canonical copy) or `OMP_QUALIFICATION_FAILED`. This runs at launch, not at plan time, because the listing opens OMP's databases just as the session does.
 3. Spawn `omp [prefixArgs] --config <generation>/hprof-omp.yml --skills=<names> <forwarded>`.
 
-Forwarding allowlist: `--model`, `--thinking`, `--mode` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume` and all OMP subcommands.
+Forwarding allowlist: `--model`, `--thinking`, `--mode` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume`, `--append-system-prompt`, `--system-prompt` and all OMP subcommands.
+
+**Profile prompt.** A shared profile prompt is written to `<generation>/hprof-profile-prompt.md` and passed as `--append-system-prompt <that file>` after the skill filter. Measured on OMP **19.6.1**, linux-x64, installed binary, 2026-12-15, with `omp -p --no-session --no-skills <flag> "<ask for the markers>"` (one model request per case, outside the test suite):
+
+| Arguments | Model's answer |
+| --- | --- |
+| `--append-system-prompt <file a>` | marker from a |
+| `--append-system-prompt=<file a>` | marker from a |
+| `--append-system-prompt '<inline text of a>'` | marker from a |
+| `--append-system-prompt <file a> --append-system-prompt <file b>` | marker from b only: the last occurrence wins |
+| `--append-system-prompt <path that does not exist>` | no marker, exit 0, no warning: the path is taken as text |
+
+So hprof passes exactly one, and the inventory refuses a forwarded `--append-system-prompt`, `--system-prompt` or `--system-prompt-template`. hprof writes the file with the generation before the spawn, so the missing-path case is not reachable from a launch. Not measured: versions before 19.6.1, and the position of the text relative to OMP's own context files.
 
 ## Tests at this commit
 

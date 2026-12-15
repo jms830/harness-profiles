@@ -24,15 +24,19 @@
  *   `skill:`-prefixed commands from other sources are not skills (observed).
  *
  * Not curated here (stated, not claimed): extensions, MCP, rules, context
- * files, hidden-skill prompt semantics, direct file reads. Profile system
- * prompts are refused (OMP_PROMPT_UNSUPPORTED): no verified prompt channel.
+ * files, hidden-skill prompt semantics, direct file reads.
+ *
+ * Profile prompt (OMP 19.6.1, linux-x64, one model request per case): OMP appends the
+ * value of `--append-system-prompt` after its default prompt, reading an existing path as
+ * a file. It keeps only the last occurrence, so hprof passes one (the generation's
+ * PROFILE_PROMPT_FILE) and the inventory refuses a forwarded one.
  */
 import { Effect, Result, Schema } from "effect"
 import { execFile } from "node:child_process"
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
-import type { LaunchArg } from "../pi/context.ts"
+import { type LaunchArg, PROFILE_PROMPT_FILE } from "../pi/context.ts"
 import { untestedVersionNote, type VersionStatus, versionStatus } from "../versions.ts"
 
 export const TESTED_OMP_VERSIONS: ReadonlyArray<string> = ["19.4.1", "19.4.8", "19.4.9"]
@@ -57,7 +61,7 @@ export const OmpContextPolicy = Schema.Struct({
 }).annotate({ message: "OMP native context: expected object" })
 export type OmpContextPolicy = typeof OmpContextPolicy.Type
 
-export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_PROMPT_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED"])
+export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED"])
 export class OmpContextError extends Schema.TaggedError<OmpContextError>()("OmpContextError", {
   code: OmpContextCode,
   message: Schema.String
@@ -95,7 +99,7 @@ const LIMITS = [
   "Skills: native exact-name allowlist (--skills) over OMP's own discovery plus a per-invocation custom directory holding only the granted canonical bundles; ungranted and shadowed copies are not listed (observed 19.4.1). Hidden (hide/disable-model-invocation) granted skills are still offered as commands.",
   "Grants are qualified at launch with `omp skill list` in the same context: a granted name that OMP would not load (ignoredSkills, disabled skill:<name>, skills.enabled=false) or would resolve to a non-canonical copy refuses the launch.",
   "Not curated: extensions, MCP servers, rules, context files and direct file reads remain OMP's ordinary behaviour; requested MCP selection is refused for OMP.",
-  "Profile prompts are refused for OMP (no verified prompt channel); set the prompt per harness (prompt.pi, prompt.claude, prompt.codex) to keep OMP launchable.",
+  "Profile prompt: appended after OMP's default prompt with --append-system-prompt <generation file>; a forwarded --append-system-prompt or --system-prompt is refused, because OMP keeps only the last one. Measured by hand on OMP 19.6.1 (linux-x64); it needs a model request, so the test suite covers the arguments and the file, not the model's view.",
   "Tested on OMP 19.4.1 (darwin-arm64, published package matching tag v19.4.1) and on 19.4.8 and 19.4.9 (linux-x64, installed binary); other versions are launched but unverified. By-name loading under the filter was measured on Linux x86_64 at 19.4.8 and 19.4.9 (a filtered-out skill:// read is refused); it is not covered by the test suite because it needs a model request."
 ]
 
@@ -104,8 +108,6 @@ const blocked = (reason: string): Readiness => `blocked:${reason}`
 export const describeOmpContext = (input: {
   readonly grants: ReadonlyArray<OmpGrant>
   readonly mcpRequested: ReadonlyArray<string>
-  /** A profile prompt applies to OMP. */
-  readonly promptRequested?: boolean
   readonly version: string | null
 }): OmpContextDescription => {
   const names = input.grants.map((g) => g.name)
@@ -114,7 +116,6 @@ export const describeOmpContext = (input: {
   const versionNote = untestedVersionNote("OMP", input.version, TESTED_OMP_VERSIONS)
   const gates: ReadonlyArray<Readiness> = [
     input.mcpRequested.length > 0 ? blocked("omp-mcp-unsupported") : "ready",
-    input.promptRequested === true ? blocked("omp-prompt-unsupported") : "ready",
     duplicate !== undefined ? blocked("omp-grant-name-duplicate") : "ready"
   ]
   return {
@@ -137,26 +138,28 @@ export const describeOmpContext = (input: {
 export interface OmpLaunchContribution {
   readonly executable: string
   readonly args: ReadonlyArray<LaunchArg>
+  readonly generated: ReadonlyArray<{ readonly relative: string; readonly content: string }>
   readonly env: Readonly<Record<string, string>>
   readonly envNames: ReadonlyArray<string>
 }
 
 export const ompLaunchContribution = (
   description: OmpContextDescription,
-  target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> }
+  target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> },
+  /** Resolved profile prompt text: written to PROFILE_PROMPT_FILE and appended after OMP's default prompt. */
+  prompt?: string
 ): Result.Result<OmpLaunchContribution, OmpContextError> => {
   switch (description.readiness) {
     case "ready":
       return Result.succeed({
         executable: target.executable,
-        args: [...target.prefixArgs, "--config", { generated: OMP_OVERLAY_FILE }, description.filter],
+        args: [...target.prefixArgs, "--config", { generated: OMP_OVERLAY_FILE }, description.filter, ...(prompt === undefined ? [] : ["--append-system-prompt", { generated: PROFILE_PROMPT_FILE }])],
+        generated: prompt === undefined ? [] : [{ relative: PROFILE_PROMPT_FILE, content: prompt }],
         env: {},
         envNames: []
       })
     case "blocked:omp-mcp-unsupported":
       return Result.fail(new OmpContextError({ code: "OMP_MCP_UNSUPPORTED", message: "MCP selection is not qualified for OMP; remove the profile's MCP servers for omp or use another harness" }))
-    case "blocked:omp-prompt-unsupported":
-      return Result.fail(new OmpContextError({ code: "OMP_PROMPT_UNSUPPORTED", message: "OMP has no verified system prompt channel; move the profile's shared prompt to prompt.pi/prompt.claude/prompt.codex or use another harness" }))
     case "blocked:omp-grant-name-duplicate":
       return Result.fail(new OmpContextError({ code: "OMP_GRANT_NAME_DUPLICATE", message: "two granted bundles share one skill name; OMP filters by name, so choose one explicitly" }))
     default:
