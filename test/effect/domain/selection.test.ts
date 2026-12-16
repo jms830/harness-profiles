@@ -75,8 +75,10 @@ describe("selection parity", () => {
     // An escaping entry is skipped (reported by scanInventory) and can never be granted.
     await run(validateAll(f.file))
     expect((await run(Effect.flatMap(loadManifest(f.file), scanInventory))).invalid.map((i) => i.error.code)).toEqual(["RESOURCE_UNSAFE"])
-    f.data.profiles.dev.add = ["gamma", "draft"]; f.save()
+    f.data.profiles.dev.add = ["gamma", "escape"]; f.save()
     expect(await message(validateAll(f.file))).toMatch(/^RESOURCE_UNSAFE: resource escapes canonical root/)
+    f.data.profiles.dev.add = ["gamma", "draft"]; f.save()
+    expect(await message(validateAll(f.file))).toMatch(/^SKILL_MISSING: missing skill: draft/)
     expect(fs.existsSync(f.data.stateRoot)).toBe(false)
   })
 

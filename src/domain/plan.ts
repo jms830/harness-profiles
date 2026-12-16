@@ -10,7 +10,7 @@ import { fromPlatformError, PlanError, SelectionError } from "./errors.ts"
 import type { AgentId, Manifest } from "./manifest.ts"
 import { digest, inside, isIdentifier } from "./paths.ts"
 import { type PromptDescription, resolvePrompt, selectPrompt } from "./prompt.ts"
-import { resolveProfile, type SelectedSkill } from "./skills.ts"
+import { resolveProfile, type SelectedSkill, type SkippedBundle } from "./skills.ts"
 import type { ClaudeContextDescription } from "../native/claude/context.ts"
 import { renderClaudeMcpConfig } from "../native/claude/mcp.ts"
 import type { CodexContextDescription } from "../native/codex/context.ts"
@@ -230,7 +230,12 @@ export interface Plan {
    */
   readonly pathOrigins?: Readonly<Record<string, string>>
   readonly nativeContext: NativeContextDescription | PiContextDescription | ClaudeContextDescription | CodexContextDescription | OmpContextDescription
-  /** sha256 of every field above, in this order. */
+  /**
+   * Only when non-empty: invalid, unselected bundles the selection's inventory
+   * skipped. A diagnostic, not a generation input, so it is not part of `id`.
+   */
+  readonly skipped?: ReadonlyArray<SkippedBundle>
+  /** sha256 of every field above except `skipped`, in this order. */
   readonly id: string
 }
 
@@ -408,5 +413,5 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
   const identity = claudeContext && claudeContext.settings.model.from === "base"
     ? { ...codexNormalized, nativeContext: { ...claudeContext, settings: { ...claudeContext.settings, model: { value: null, from: "base" } } } }
     : codexNormalized
-  return { ...result, id: digest(identity) } satisfies Plan
+  return { ...result, ...(selection.skipped ? { skipped: selection.skipped } : {}), id: digest(identity) } satisfies Plan
 })

@@ -1,7 +1,8 @@
 // SKILL.md containment, path-rich diagnostics and resilient inventory
 // (an invalid bundle must not break unrelated profiles; selecting it still fails).
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { BunFileSystem } from "@effect/platform-bun"
+import { Effect, FileSystem, Layer } from "effect"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { loadManifest } from "../../../src/domain/manifest.ts"
@@ -149,10 +150,11 @@ describe("resilient inventory: skip invalid bundles, fail when selected", () => 
     fs.symlinkSync(path.join(f.root, "drafts/draft"), path.join(f.root, "manual/escape"), "dir")
     expect(await resolveIds(f.file)).toEqual(["alpha", "gamma"])
     expect((await scan(f.file)).invalid.map((i) => [i.source, i.relative, i.error.code])).toEqual([["manual", "escape", "RESOURCE_UNSAFE"]])
-    // The draft stays ungrantable through the escaping link, by entry name or by its native name.
-    for (const id of ["escape", "draft"]) {
+    // The draft stays ungrantable through the escaping link: the entry name fails RESOURCE_UNSAFE,
+    // and the rejected directory is never opened, so its native name is simply not approved.
+    for (const [id, code] of [["escape", "RESOURCE_UNSAFE"], ["draft", "SKILL_MISSING"]] as const) {
       f.data.profiles.dev.add = ["gamma", id]; f.save()
-      expect((await resolveFailure(f.file)).code).toBe("RESOURCE_UNSAFE")
+      expect((await resolveFailure(f.file)).code).toBe(code)
     }
   })
 
@@ -196,5 +198,150 @@ describe("resilient inventory: skip invalid bundles, fail when selected", () => 
     expect((await scan(f.file)).invalid.map((i) => [i.source, i.relative, i.error.code])).toEqual([["rooted", ".", "SKILL_ESCAPES_BUNDLE"]])
     f.data.bindings.rooted = { source: "rooted", path: "." }; f.data.base = ["alpha", "beta", "rooted"]; f.save()
     expect((await resolveFailure(f.file)).code).toBe("SKILL_ESCAPES_BUNDLE")
+  })
+})
+
+/** Every FileSystem call with a string path argument, recorded as [method, path]. */
+const spying = () => {
+  const calls: Array<[string, string]> = []
+  const layer = Layer.effect(FileSystem.FileSystem, Effect.gen(function*() {
+    const real = yield* FileSystem.FileSystem
+    return new Proxy(real, {
+      get: (target, key, receiver) => {
+        const value = Reflect.get(target, key, receiver)
+        return typeof value === "function"
+          ? (...args: Array<unknown>) => {
+            for (const arg of args) if (typeof arg === "string") calls.push([String(key), arg])
+            return value.apply(target, args)
+          }
+          : value
+      }
+    })
+  })).pipe(Layer.provide(BunFileSystem.layer))
+  const scanWith = (file: string) =>
+    Effect.runPromise(Effect.flatMap(loadManifest(file), scanInventory).pipe(Effect.provide(layer)) as Effect.Effect<any, any>)
+  return { calls, scanWith }
+}
+const under = (root: string, file: string) => file === root || file.startsWith(`${root}${path.sep}`)
+const mkfifo = (file: string) => expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0)
+
+describe("review fixes: no reads through rejected paths, honest name claims", () => {
+  test("a directory link escaping its source root is never opened, and its metadata claims nothing", async () => {
+    const f = fixture()
+    // An unapproved bundle whose native name is `alpha`, reached through an escaping directory link.
+    const outside = f.skill("elsewhere/unapproved", "alpha")
+    const link = path.join(f.root, "manual/escape-dir")
+    fs.symlinkSync(outside, link, "dir")
+    const { calls, scanWith } = spying()
+    const report = await scanWith(f.file)
+    expect(report.invalid.map((i: any) => [i.relative, i.error.code, i.claims])).toEqual([["escape-dir", "RESOURCE_UNSAFE", ["escape-dir"]]])
+    // Only realPath may resolve the link (to detect the escape); nothing reads, lists or stats inside it.
+    const touched = calls.filter(([method, file]) => method !== "realPath" && (under(link, file) || under(outside, file)))
+    expect(touched).toEqual([])
+    // A valid `alpha` grant is unaffected by the unapproved metadata.
+    expect(await resolveIds(f.file)).toEqual(["alpha", "gamma"])
+    f.data.profiles.dev.add = ["gamma", "escape-dir"]; f.save()
+    expect((await resolveFailure(f.file)).code).toBe("RESOURCE_UNSAFE")
+  })
+
+  test("special files are never opened: a FIFO SKILL.md (escaping or internal) cannot stall the scan", async () => {
+    const f = fixture()
+    fs.mkdirSync(path.join(f.root, "elsewhere"))
+    const fifo = path.join(f.root, "elsewhere/fifo.md"); mkfifo(fifo)
+    const escapingBundle = path.join(f.root, "manual/to-fifo"); fs.mkdirSync(escapingBundle)
+    fs.symlinkSync(fifo, path.join(escapingBundle, "SKILL.md"))
+    const internalBundle = path.join(f.root, "manual/inner-fifo"); fs.mkdirSync(internalBundle)
+    mkfifo(path.join(internalBundle, "SKILL.md"))
+    const dirLink = path.join(f.root, "manual/to-fifo-dir")
+    fs.mkdirSync(path.join(f.root, "elsewhere/fifo-dir")); mkfifo(path.join(f.root, "elsewhere/fifo-dir/SKILL.md"))
+    fs.symlinkSync(path.join(f.root, "elsewhere/fifo-dir"), dirLink, "dir")
+    const report = await scan(f.file)
+    expect(report.invalid.map((i) => [i.relative, i.error.code])).toEqual([
+      ["inner-fifo", "SKILL_UNREADABLE"], ["to-fifo", "SKILL_ESCAPES_BUNDLE"], ["to-fifo-dir", "RESOURCE_UNSAFE"]
+    ])
+    expect(report.invalid[0]!.error.message).toContain("not a regular file")
+    expect(await resolveIds(f.file)).toEqual(["alpha", "gamma"])
+  }, 10_000)
+
+  test("a dangling root SKILL.md link is a warning; the catalog's children stay selectable", async () => {
+    const f = fixture()
+    const catalog = path.join(f.root, "catalog")
+    f.skill("catalog/delta", "delta")
+    fs.symlinkSync("gone/SKILL.md", path.join(catalog, "SKILL.md"))
+    f.data.sources.catalog = { origin: "manual", owner: "user", root: catalog }
+    f.data.profiles.dev.add = ["gamma", "delta"]; f.save()
+    expect(await resolveIds(f.file)).toEqual(["alpha", "delta", "gamma"])
+    const report = await scan(f.file)
+    expect(report.invalid.map((i) => [i.source, i.relative, i.error.code])).toEqual([["catalog", ".", "SKILL_UNREADABLE"]])
+    expect(report.candidates.map((c) => [c.source, c.relative, c.name])).toContainEqual(["catalog", "delta", "delta"])
+  })
+
+  test("a readable native name wins over the directory name: invalid `alpha/` named `zeta` never blocks alpha", async () => {
+    const f = fixture()
+    escaping(f, "alpha", "zeta")
+    expect(await resolveIds(f.file)).toEqual(["alpha", "gamma"])
+    expect((await scan(f.file)).invalid.map((i) => i.claims)).toEqual([["zeta"]])
+    f.data.profiles.dev.add = ["gamma", "zeta"]; f.save()
+    expect((await resolveFailure(f.file)).code).toBe("SKILL_ESCAPES_BUNDLE")
+    // Same for an internal bundle whose frontmatter parses but whose description is invalid.
+    const g = fixture()
+    fs.mkdirSync(path.join(g.root, "manual/alpha"))
+    g.write("manual/alpha/SKILL.md", "---\nname: zeta\ndescription: \"\"\n---\n")
+    expect(await resolveIds(g.file)).toEqual(["alpha", "gamma"])
+  })
+
+  test("a native name survives malformed YAML elsewhere in the frontmatter, so it still blocks a silent redirect", async () => {
+    const f = fixture()
+    const legacy = path.join(f.root, "manual/legacy")
+    fs.mkdirSync(legacy)
+    f.write("manual/legacy/SKILL.md", "---\nname: alpha\ndescription: Old copy\nmetadata: {broken: [\n---\n# Legacy\n")
+    expect((await scan(f.file)).invalid.map((i) => [i.relative, i.error.code, i.claims])).toEqual([["legacy", "SKILL_FRONTMATTER", ["alpha"]]])
+    const failed = await resolveFailure(f.file)
+    expect(failed.code).toBe("SKILL_AMBIGUOUS")
+    expect(failed.message).toMatch(/^ambiguous skill: alpha; /)
+    expect(failed.message).toContain(legacy)
+  })
+
+  test("diagnostics for an internal SKILL.md symlink name the bundle file and the resolved target", async () => {
+    const f = fixture()
+    const bundle = path.join(f.root, "manual/internal")
+    fs.mkdirSync(path.join(bundle, "docs"), { recursive: true })
+    const target = path.join(bundle, "docs/body.md")
+    fs.symlinkSync("docs/body.md", path.join(bundle, "SKILL.md"))
+    for (const [body, code] of [
+      ["# no metadata", "SKILL_FRONTMATTER"],
+      ["---\nname: Not Safe\ndescription: ok\n---\n", "SKILL_NAME"],
+      ["---\nname: internal\ndescription: \"\"\n---\n", "SKILL_DESCRIPTION"]
+    ] as const) {
+      fs.writeFileSync(target, body)
+      const { code: actual, message } = await codeAndMessage(readSkill(bundle))
+      expect(actual).toBe(code)
+      expect(message).toContain(path.join(bundle, "SKILL.md"))
+      expect(message).toContain(target)
+    }
+    fs.writeFileSync(target, SKILL("internal")); fs.chmodSync(target, 0o000)
+    try {
+      const { code, message } = await codeAndMessage(readSkill(bundle))
+      expect(code).toBe("SKILL_UNREADABLE")
+      expect(message).toContain(bundle)
+      expect(message).toContain(target)
+    } finally { fs.chmodSync(target, 0o644) }
+  })
+
+  test("resolution carries the skipped bundles of the inventory it selected from", async () => {
+    const f = fixture()
+    const { bundle } = escaping(f, "linked")
+    const resolution = await run(Effect.flatMap(loadManifest(f.file), (m) => resolveProfile(m, "dev")))
+    expect(resolution.skipped?.map((s) => [s.source, s.relative, s.path, s.code])).toEqual([["manual", "linked", bundle, "SKILL_ESCAPES_BUNDLE"]])
+    const clean = fixture()
+    expect("skipped" in (await run(Effect.flatMap(loadManifest(clean.file), (m) => resolveProfile(m, "dev"))))).toBe(false)
+    // Plans carry them too, without changing the plan id.
+    const plan = (file: string) => run(Effect.flatMap(loadManifest(file), (m) => planProfile(m, "dev")))
+    const withSkipped = await plan(f.file)
+    expect(withSkipped.skipped?.map((s) => s.code)).toEqual(["SKILL_ESCAPES_BUNDLE"])
+    fs.rmSync(bundle, { recursive: true })
+    const without = await plan(f.file)
+    expect(without.skipped).toBeUndefined()
+    expect(without.id).toBe(withSkipped.id)
   })
 })
