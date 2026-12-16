@@ -272,6 +272,8 @@ hprof t3-pi <profile> <pi|claude-bridge> -- [pi argv...]
 
 Every command accepts the global `--bindings <file>` (portable manifests with machine-local paths in a separate file; see [docs/manifest.md](docs/manifest.md)). `drafts` lists the declared draft roots as one read-only review queue; `report` shows each grant's canonical source, same-name candidates, shadowing and listed/loadable counts; `render` prints read-only native fragments and a non-secret diff for an existing Hermes profile or Orca bot.
 
+An approved-source bundle that cannot be read (its `SKILL.md` resolves outside the bundle, is a broken link, or has invalid frontmatter) is skipped, not fatal. `validate`, `list` and `launch` report it as `hprof: warning[SKILL_BUNDLE_SKIPPED]: …`, and `validate --json` lists it under `skipped`. A profile that selects it, by binding or by a name it may claim, still fails with its precise error.
+
 `--help`/`--version` touch no files. Results go to stdout (human by default, `--json` for the full value); diagnostics go to stderr as `hprof: error[CODE]: message` (or one JSON line with `--json`), with exit 1 for domain failures, 2 for usage. Messages never echo values from manifests or native arguments. During `run`/`trial`, stdout belongs to the native child (protocol output); everything after the first `--` is passed verbatim, the native exit status is returned, and a signal death is re-raised.
 
 ## Ownership, recovery and limits
