@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test"
 import { BunFileSystem } from "@effect/platform-bun"
 import { Effect, FileSystem, Layer } from "effect"
+import { systemError } from "effect/PlatformError"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { loadManifest } from "../../../src/domain/manifest.ts"
@@ -124,6 +125,8 @@ const spying = () => {
 }
 const under = (root: string, file: string) => file === root || file.startsWith(`${root}${path.sep}`)
 const mkfifo = (file: string) => expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0)
+/** Real FIFOs need a POSIX `mkfifo`; Windows has neither. */
+const fifoSupported = process.platform !== "win32" && Bun.which("mkfifo") !== null
 
 describe("resilient inventory: skip invalid bundles; name-only selection fails while any is skipped", () => {
   test("an unrelated invalid bundle never blocks explicitly bound selections, and is reported", async () => {
@@ -234,6 +237,32 @@ describe("resilient inventory: skip invalid bundles; name-only selection fails w
   })
 })
 
+describe("ordinary files are not bundle candidates", () => {
+  test("regular files (any name) and special files beside bundles are ignored silently; name-only selection still resolves", async () => {
+    const f = fixture()
+    fs.mkdirSync(path.join(f.root, "manual/notes")); fs.writeFileSync(path.join(f.root, "manual/notes/draft.txt"), "notes")
+    fs.writeFileSync(path.join(f.root, "manual/draft.txt"), "notes")
+    fs.writeFileSync(path.join(f.root, "authored/README"), "catalog readme")
+    if (process.platform !== "win32") {
+      // Names the resource path check refuses: they must still be ignored, not reported.
+      fs.writeFileSync(path.join(f.root, "manual/bad name\u0001.txt"), "x")
+      fs.writeFileSync(path.join(f.root, "manual/ "), "x")
+    }
+    if (fifoSupported) mkfifo(path.join(f.root, "manual/pipe"))
+    const report = await scan(f.file)
+    expect(report.invalid).toEqual([])
+    expect(report.candidates.map((c) => c.name)).toEqual(["alpha", "gamma", "beta"])
+    expect(await resolveIds(f.file)).toEqual(["alpha", "gamma"])
+  })
+
+  test("a symlink entry still goes through the existing rules", async () => {
+    const f = fixture()
+    const outside = f.skill("elsewhere/linked-dir", "linked-dir")
+    fs.symlinkSync(outside, path.join(f.root, "manual/linked-dir"), "dir")
+    expect((await scan(f.file)).invalid.map((i) => [i.relative, i.error.code])).toEqual([["linked-dir", "RESOURCE_UNSAFE"]])
+  })
+})
+
 describe("invalid SKILL.md content is never read to guess a name", () => {
   test("an escaping SKILL.md target and an escaping directory link are only realpath-resolved, never stat'd, listed or read", async () => {
     const f = fixture()
@@ -244,11 +273,13 @@ describe("invalid SKILL.md content is never read to guess a name", () => {
     const { calls, scanWith } = spying()
     const report = await scanWith(f.file)
     expect(report.invalid.map((i: any) => [i.relative, i.error.code])).toEqual([["escape-dir", "RESOURCE_UNSAFE"], ["linked", "SKILL_ESCAPES_BUNDLE"]])
-    const touched = calls.filter(([method, file]) => method !== "realPath" && (file === target || under(link, file) || under(outsideDir, file)))
+    // realPath resolves (to detect the escape); lstat of the entry itself does not follow the link.
+    const touched = calls.filter(([method, file]) =>
+      method !== "realPath" && !(method === "lstat" && file === link) && (file === target || under(link, file) || under(outsideDir, file)))
     expect(touched).toEqual([])
   })
 
-  test("special files are never opened: a FIFO SKILL.md (escaping, internal or behind a directory link) cannot stall the scan", async () => {
+  test.skipIf(!fifoSupported)("special files are never opened: a FIFO SKILL.md (escaping, internal or behind a directory link) cannot stall the scan", async () => {
     const f = fixture(); bindAll(f)
     fs.mkdirSync(path.join(f.root, "elsewhere"))
     const fifo = path.join(f.root, "elsewhere/fifo.md"); mkfifo(fifo)
@@ -285,13 +316,19 @@ describe("invalid SKILL.md content is never read to guess a name", () => {
       expect(message).toContain(path.join(bundle, "SKILL.md"))
       expect(message).toContain(target)
     }
-    fs.writeFileSync(target, SKILL("internal")); fs.chmodSync(target, 0o000)
-    try {
-      const { code, message } = await codeAndMessage(readSkill(bundle))
-      expect(code).toBe("SKILL_UNREADABLE")
-      expect(message).toContain(bundle)
-      expect(message).toContain(target)
-    } finally { fs.chmodSync(target, 0o644) }
+    // A read failure (injected through the FileSystem service; portable to Windows) names both too.
+    fs.writeFileSync(target, SKILL("internal"))
+    const denying = Layer.effect(FileSystem.FileSystem, Effect.gen(function*() {
+      const real = yield* FileSystem.FileSystem
+      return {
+        ...real,
+        readFile: (file: string) =>
+          file === target ? Effect.fail(systemError({ _tag: "PermissionDenied", module: "FileSystem", method: "readFile", pathOrDescriptor: file })) : real.readFile(file)
+      }
+    })).pipe(Layer.provide(BunFileSystem.layer))
+    const denied: any = await Effect.runPromise(Effect.flip(readSkill(bundle)).pipe(Effect.provide(denying)) as Effect.Effect<any, never>)
+    expect(denied.code).toBe("SKILL_UNREADABLE")
+    expect(denied.message).toBe(`SKILL.md in bundle ${bundle} cannot be read (PermissionDenied) (${path.join(bundle, "SKILL.md")} -> ${target})`)
   })
 })
 

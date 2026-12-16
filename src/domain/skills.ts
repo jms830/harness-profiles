@@ -219,6 +219,10 @@ export const scanInventory = Effect.fnUntraced(function*(manifest: Manifest) {
     for (const entry of sorted(yield* fs.readDirectory(root))) {
       if (entry.startsWith(".") || (danglingRoot && entry === "SKILL.md")) continue
       const lexical = path.join(root, entry)
+      // Only a directory or a symlink can be a bundle: a regular or special file is ignored
+      // silently. lstat does not follow, so a link's target is not touched here.
+      const kind = yield* fs.lstat(lexical).pipe(Effect.map((info) => info.type), Effect.orElseSucceed(() => undefined))
+      if (kind !== "Directory" && kind !== "SymbolicLink") continue
       // A rejected entry is never opened.
       const resolved = yield* Effect.result(resource(root, entry))
       if (Result.isFailure(resolved)) {
