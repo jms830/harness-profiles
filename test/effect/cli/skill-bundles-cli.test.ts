@@ -1,5 +1,6 @@
 // CLI surface of resilient inventory: an unrelated invalid bundle is a warning
-// on launch (stderr, existing `hprof: warning[CODE]` channel); a selected one fails.
+// on launch (stderr, existing `hprof: warning[CODE]` channel) for explicitly bound
+// selections; a selected one fails, and while one is skipped name-only selection fails.
 import { describe, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import * as path from "node:path"
@@ -26,6 +27,13 @@ const escaping = (f: ReturnType<typeof fixture>, entry: string) => {
   fs.symlinkSync(path.relative(bundle, path.join(outside, "SKILL.md")), path.join(bundle, "SKILL.md"))
   return { bundle, target: path.join(outside, "SKILL.md") }
 }
+/** Explicit bindings for the fixture's grants, as a real configuration declares them. */
+const bindAll = (f: { data: any; save: () => void }) => {
+  f.data.bindings.alpha = { source: "authored", path: "alpha" }
+  f.data.bindings.beta = { source: "manual", path: "beta" }
+  f.data.bindings.gamma = { source: "managed", path: "gamma" }
+  f.save()
+}
 const register = (f: ReturnType<typeof fixture>) => {
   const p = value(cli(f, ["register", f.file, "--json"]))
   value(cli(f, ["register", f.file, "--apply", "--expect", p.previewId, "--json"]))
@@ -36,6 +44,7 @@ describe("launch with an invalid skill bundle", () => {
     const f = fixture()
     native(f, "console.log('ok')", "codex")
     const { bundle, target } = escaping(f, "linked")
+    bindAll(f)
     register(f)
     const launched = cli(f, ["dev", "codex"])
     expect(launched.code, launched.err).toBe(0)
@@ -50,6 +59,7 @@ describe("launch with an invalid skill bundle", () => {
     const f = fixture()
     native(f, "console.log('ok')", "codex")
     const { bundle } = escaping(f, "linked")
+    bindAll(f)
     const r = cli(f, ["run", f.file, "dev", "codex", "degraded", "--"])
     expect(r.code, r.err).toBe(0)
     expect(r.out).toBe("ok\n")
@@ -60,6 +70,7 @@ describe("launch with an invalid skill bundle", () => {
     const f = fixture()
     native(f, "console.log(JSON.stringify({ ok: true }))")
     const { bundle } = escaping(f, "linked")
+    bindAll(f)
     const r = cli(f, ["trial", f.file, "dev", "authored", "draft", "--"])
     expect(r.code, r.err).toBe(0)
     expect(JSON.parse(r.out)).toEqual({ ok: true })
@@ -70,8 +81,9 @@ describe("launch with an invalid skill bundle", () => {
     const f = fixture()
     native(f, "console.log('should not start')", "codex")
     const { bundle, target } = escaping(f, "linked")
+    bindAll(f)
     register(f)
-    f.data.profiles.dev.add = ["gamma", "linked"]; f.save()
+    f.data.bindings.linked = { source: "manual", path: "linked" }; f.data.profiles.dev.add = ["gamma", "linked"]; f.save()
     const launched = cli(f, ["dev", "codex"])
     expect(launched.code).toBe(1)
     expect(launched.out).not.toContain("should not start")
@@ -105,6 +117,7 @@ describe("validate and list report skipped invalid bundles", () => {
   test("validate lists invalid bundles (stderr warnings / JSON `skipped`) and still validates the rest", () => {
     const f = fixture()
     const { bundle, target } = escaping(f, "linked")
+    bindAll(f)
     const human = cli(f, ["validate", f.file])
     expect(human.code, human.err).toBe(0)
     expect(human.out).toBe("valid: 1 profile(s) resolve; 1 invalid skill bundle(s) skipped (not selected)\n")
@@ -120,21 +133,33 @@ describe("validate and list report skipped invalid bundles", () => {
       valid: true,
       skipped: [{ source: "manual", relative: "linked", path: bundle, code: "SKILL_ESCAPES_BUNDLE", message: `SKILL.md escapes bundle ${bundle}: resolves to ${target}` }]
     })
-    // Everything else is still validated: a real problem elsewhere still fails.
+    // Everything else is still validated: an unbound name now fails loudly while the bundle is skipped.
     f.data.profiles.dev.add = ["gamma", "missing"]; f.save()
     const broken = cli(f, ["validate", f.file])
     expect(broken.code).toBe(1)
-    expect(broken.err).toContain("hprof: error[SKILL_MISSING]: missing skill: missing")
+    expect(broken.err).toContain("hprof: error[SKILL_AMBIGUOUS]: ambiguous skill: missing; skipped invalid bundle(s) may claim this name: ")
   })
 
   test("validate fails with the precise error when a profile selects an invalid bundle", () => {
     const f = fixture()
     const { bundle, target } = escaping(f, "linked")
-    f.data.base = ["alpha", "beta", "linked"]; f.save()
+    bindAll(f)
+    f.data.bindings.linked = { source: "manual", path: "linked" }; f.data.base = ["alpha", "beta", "linked"]; f.save()
     const r = cli(f, ["validate", f.file])
     expect(r.code).toBe(1)
     expect(r.out).toBe("")
     expect(r.err).toBe(`hprof: error[SKILL_ESCAPES_BUNDLE]: SKILL.md escapes bundle ${bundle}: resolves to ${target}\n`)
+  })
+
+  test("while an invalid bundle is skipped, a name-only selection fails loudly, naming it; bound selections still validate", () => {
+    const f = fixture()
+    const { bundle, target } = escaping(f, "linked")
+    const r = cli(f, ["validate", f.file])
+    expect(r.code).toBe(1)
+    expect(r.out).toBe("")
+    expect(r.err).toBe(`hprof: error[SKILL_AMBIGUOUS]: ambiguous skill: alpha; skipped invalid bundle(s) may claim this name: ${bundle} [SKILL_ESCAPES_BUNDLE: SKILL.md escapes bundle ${bundle}: resolves to ${target}]; fix them or add explicit binding\n`)
+    bindAll(f)
+    expect(cli(f, ["validate", f.file]).code).toBe(0)
   })
 
   test("validate output is unchanged when every bundle is valid", () => {
@@ -146,6 +171,7 @@ describe("validate and list report skipped invalid bundles", () => {
   test("list shows valid bundles and warns about skipped ones", () => {
     const f = fixture()
     const { bundle } = escaping(f, "linked")
+    bindAll(f)
     const r = cli(f, ["list", f.file])
     expect(r.code, r.err).toBe(0)
     expect(r.out.split("\n").filter(Boolean).map((line) => line.split("\t")[0])).toEqual(["alpha", "gamma", "beta"])
@@ -163,6 +189,7 @@ describe.skipIf(!available)("T3 host with an invalid skill bundle (installed Pi 
   test("the host warns once on stderr; stdout stays the native JSONL protocol", () => {
     const f = hostFixture()
     const { bundle } = escaping(f, "linked")
+    bindAll(f)
     const r = Bun.spawnSync([process.execPath, main, "t3-pi", "ui-expert", "pi", "--", "--mode", "rpc", "--no-session", "--offline", "--no-extensions", "--no-tools"], {
       cwd: f.caller, env: environment(f), stdin: "ignore", stdout: "pipe", stderr: "pipe"
     })

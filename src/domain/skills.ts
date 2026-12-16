@@ -5,10 +5,8 @@
  * access goes through the supplied FileSystem service.
  */
 import { Effect, FileSystem, Result, Schema } from "effect"
-import type { PlatformError } from "effect/PlatformError"
-import * as nodeFs from "node:fs"
 import * as path from "node:path"
-import { isMap, isScalar, parse as parseYaml, parseDocument } from "yaml"
+import { parse as parseYaml } from "yaml"
 import { type FileAccessError, fromPlatformError, SelectionError, SkillError } from "./errors.ts"
 import { firstIssuePath, type Manifest, type Origin } from "./manifest.ts"
 import { decodeUtf8, digest, inside, isIdentifier, isSafeResourcePath, isSingleLineText } from "./paths.ts"
@@ -32,19 +30,12 @@ export interface SelectedSkill extends SkillBundle {
   readonly origin: Origin
   readonly owner: string
 }
-/** An approved-source entry that looked like a bundle but could not be read as one. */
+/** An approved-source entry that looked like a bundle but could not be read as one. Its content is never read to guess a name. */
 export interface InvalidBundle {
   readonly source: string
   /** Entry under the canonical source root, or "." when the root itself is the bundle. */
   readonly relative: string
   readonly path: string
-  /**
-   * `known`: `claims` are the native names it may claim (its recovered name, else its directory name).
-   * `unknown`: its name is undeterminable (`claims` holds only its directory name as a hint), so a
-   * name-only selection that has another candidate fails instead of silently resolving.
-   */
-  readonly claim: "known" | "unknown"
-  readonly claims: ReadonlyArray<string>
   readonly error: SkillError | SelectionError | FileAccessError
 }
 export interface Inventory {
@@ -119,104 +110,6 @@ const exists = (fs: FileSystem.FileSystem, file: string) => fs.exists(file).pipe
 const isDirectory = (fs: FileSystem.FileSystem, file: string) =>
   Effect.map(fs.stat(file), (info) => info.type === "Directory")
 
-/** Bound for the frontmatter prefix read from a rejected (escaping) SKILL.md to recover its claimed name. */
-const CLAIM_PREFIX_BYTES = 64 * 1024
-
-/**
- * Bounded prefix of a regular file, or undefined. Effect's FileSystem cannot open
- * with O_NOFOLLOW|O_NONBLOCK, so this one helper uses node:fs: a final-component
- * link or a special file (FIFO, device) is never followed or blocked on, and the
- * regular-file check is made on the opened descriptor (no stat-then-read race).
- * The flags are absent on Windows, where this degrades to a plain bounded read.
- */
-const readRegularPrefix = (file: string, limit: number) =>
-  Effect.sync((): Uint8Array | undefined => {
-    const flags = nodeFs.constants.O_RDONLY | (nodeFs.constants.O_NONBLOCK ?? 0) | (nodeFs.constants.O_NOFOLLOW ?? 0)
-    let fd: number | undefined
-    try {
-      fd = nodeFs.openSync(file, flags)
-      if (!nodeFs.fstatSync(fd).isFile()) return undefined
-      const buffer = new Uint8Array(limit)
-      return buffer.subarray(0, nodeFs.readSync(fd, buffer, 0, limit, 0))
-    } catch {
-      return undefined
-    } finally {
-      if (fd !== undefined) nodeFs.closeSync(fd)
-    }
-  })
-
-/**
- * Pure: the native name a SKILL.md text claims, recovered from the YAML
- * parser's document nodes even when the frontmatter has errors. `undefined`
- * when undeterminable: no opening/closing fence within the text, or no
- * top-level string `name`. A present but unsafe name yields `[]` (it can
- * never be selected).
- */
-export const recoverClaim = (text: string): Array<string> | undefined => {
-  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
-  const end = normalized.indexOf("\n---", 3)
-  if (!normalized.startsWith("---\n") || end < 0 || normalized.slice(end + 1).split("\n", 1)[0] !== "---") return undefined
-  const contents = parseDocument(normalized.slice(4, end), { logLevel: "silent", prettyErrors: false }).contents
-  if (!isMap(contents)) return undefined
-  const names = contents.items.flatMap((pair) =>
-    isScalar(pair.key) && pair.key.value === "name" && isScalar(pair.value) && typeof pair.value.value === "string" ? [pair.value.value] : [])
-  return names.length ? [...new Set(names.filter(isIdentifier))] : undefined
-}
-
-/** A failed bundle read with the native names it may claim (never re-read through a rejected path). */
-interface BundleFailure {
-  readonly error: SkillError | FileAccessError
-  readonly claim: "known" | "unknown"
-  readonly claims: ReadonlyArray<string>
-}
-
-/**
- * Read one bundle, keeping the names a failure may claim. SKILL.md must be a
- * regular file inside the bundle's canonical directory. A special file is
- * never opened; an escaping one is read only as a bounded, non-blocking,
- * no-follow frontmatter prefix, to recover its claimed name. A failure claims
- * its recovered name, else (still `known`) its directory name when the name is
- * present but unsafe or the link is dangling (nothing to load); otherwise its
- * claim is `unknown`, with the directory name as a hint.
- */
-const examineBundle = (directory: string, fallbackName: string = path.basename(directory)) =>
-  Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const fallback = [fallbackName]
-    const failWith = (error: SkillError | FileAccessError, recovered: ReadonlyArray<string> | undefined) =>
-      Effect.fail<BundleFailure>(recovered === undefined
-        ? { error, claim: "unknown", claims: fallback }
-        : { error, claim: "known", claims: recovered.length ? recovered : fallback })
-    const attempt = <A>(effect: Effect.Effect<A, PlatformError | SkillError>, recovered?: ReadonlyArray<string>) =>
-      effect.pipe(Effect.mapError((error): BundleFailure => {
-        const mapped = error._tag === "PlatformError" ? fromPlatformError(error) : error
-        return recovered === undefined ? { error: mapped, claim: "unknown", claims: fallback } : { error: mapped, claim: "known", claims: fallback }
-      }))
-    if (!(yield* attempt(isDirectory(fs, directory), []))) return yield* failWith(skillError("SKILL_NOT_DIRECTORY", `skill is not a directory: ${directory}`), [])
-    const file = path.join(directory, "SKILL.md")
-    // A dangling link has no content to load under any name: its directory name is a known claim.
-    const dangling = yield* fs.realPath(file).pipe(Effect.as(false), Effect.catch(() => isLink(fs, file)))
-    const target = yield* attempt(resolveSkillFile(fs, directory, file), dangling ? [] : undefined)
-    const where = target === file ? `(${file})` : `(${file} -> ${target})`
-    const info = yield* attempt(fs.stat(target))
-    if (!inside(yield* attempt(fs.realPath(directory)), target)) {
-      const prefix = yield* readRegularPrefix(target, CLAIM_PREFIX_BYTES)
-      return yield* failWith(
-        skillError("SKILL_ESCAPES_BUNDLE", `SKILL.md escapes bundle ${directory}: resolves to ${target}`),
-        prefix === undefined ? undefined : recoverClaim(decodeUtf8(prefix))
-      )
-    }
-    if (info.type !== "File") return yield* failWith(skillError("SKILL_UNREADABLE", `SKILL.md in bundle ${directory} is not a regular file ${where}`), undefined)
-    const read = yield* Effect.result(fs.readFile(target))
-    if (Result.isFailure(read)) {
-      return yield* failWith(skillError("SKILL_UNREADABLE", `SKILL.md in bundle ${directory} cannot be read (${read.failure.reason._tag}) ${where}`), undefined)
-    }
-    const body = decodeUtf8(read.success)
-    const front = parseFrontmatter(body)
-    if (Result.isFailure(front)) return yield* failWith(skillError(front.failure.code, `${front.failure.message} ${where}`), recoverClaim(body))
-    return { name: front.success.name, path: directory, fingerprint: digest(body) } satisfies SkillBundle
-  })
-
 /** The resolved SKILL.md, or a SKILL_UNREADABLE naming the bundle (and a dangling link's text). */
 const resolveSkillFile = (fs: FileSystem.FileSystem, directory: string, file: string) =>
   fs.realPath(file).pipe(Effect.catch((error) =>
@@ -231,9 +124,31 @@ const resolveSkillFile = (fs: FileSystem.FileSystem, directory: string, file: st
 /**
  * Read one bundle directory's SKILL.md, which must be a regular file resolving
  * inside the bundle's canonical directory (an internal symlink is fine; one
- * leaving the bundle is not). Failures name the bundle file and resolved target.
+ * leaving the bundle is not). An escaping or special file is never opened.
+ * Failures name the bundle file and, when it differs, its resolved target.
  */
-export const readSkill = (directory: string) => examineBundle(directory).pipe(Effect.mapError((failure) => failure.error))
+export const readSkill = Effect.fnUntraced(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  if (!(yield* isDirectory(fs, directory))) return yield* skillError("SKILL_NOT_DIRECTORY", `skill is not a directory: ${directory}`)
+  const file = path.join(directory, "SKILL.md")
+  const target = yield* resolveSkillFile(fs, directory, file)
+  const where = target === file ? `(${file})` : `(${file} -> ${target})`
+  if (!inside(yield* fs.realPath(directory), target)) {
+    return yield* skillError("SKILL_ESCAPES_BUNDLE", `SKILL.md escapes bundle ${directory}: resolves to ${target}`)
+  }
+  if ((yield* fs.stat(target)).type !== "File") {
+    return yield* skillError("SKILL_UNREADABLE", `SKILL.md in bundle ${directory} is not a regular file ${where}`)
+  }
+  const read = yield* Effect.result(fs.readFile(target))
+  if (Result.isFailure(read)) {
+    return yield* skillError("SKILL_UNREADABLE", `SKILL.md in bundle ${directory} cannot be read (${read.failure.reason._tag}) ${where}`)
+  }
+  const body = decodeUtf8(read.success)
+  const front = yield* Effect.fromResult(parseFrontmatter(body)).pipe(
+    Effect.mapError((error) => skillError(error.code, `${error.message} ${where}`))
+  )
+  return { name: front.name, path: directory, fingerprint: digest(body) } satisfies SkillBundle
+}, Effect.mapError((error) => error._tag === "PlatformError" ? fromPlatformError(error) : error))
 
 /** Canonical realpath of a safe relative resource that must stay inside `root`. */
 export const resource = Effect.fnUntraced(function*(root: string, relative: string) {
@@ -277,12 +192,12 @@ export const scanInventory = Effect.fnUntraced(function*(manifest: Manifest) {
     const spec = manifest.data.sources[source]!
     candidates.push({ ...bundle, source, relative, origin: spec.origin, owner: spec.owner })
   }
-  /** Read one bundle; a failure is recorded with the claims gathered while reading it. */
-  const collect = (source: string, relative: string, lexical: string, dir: string, fallbackName: string) =>
-    examineBundle(dir, fallbackName).pipe(
+  /** Read one bundle; a failure is recorded (and skipped) instead of failing the scan. */
+  const collect = (source: string, relative: string, lexical: string, dir: string) =>
+    readSkill(dir).pipe(
       Effect.flatMap((bundle) => Effect.sync(() => add(source, relative, bundle))),
-      Effect.catch((failure) => Effect.sync(() => {
-        invalid.push({ source, relative, path: lexical, claim: failure.claim, claims: failure.claims, error: failure.error })
+      Effect.catch((error) => Effect.sync(() => {
+        invalid.push({ source, relative, path: lexical, error })
       }))
     )
   for (const [source, spec] of sorted(Object.entries(manifest.data.sources), byKey)) {
@@ -295,25 +210,25 @@ export const scanInventory = Effect.fnUntraced(function*(manifest: Manifest) {
     // siblings or following default-discovery links that escape a catalog root.
     const rootFile = path.join(root, "SKILL.md")
     if (yield* exists(fs, rootFile)) {
-      yield* collect(source, ".", root, root, path.basename(root))
+      yield* collect(source, ".", root, root)
       continue
     }
     // A dangling root SKILL.md link is reported, but the catalog's children are still scanned.
     const danglingRoot = yield* isLink(fs, rootFile)
-    if (danglingRoot) yield* collect(source, ".", root, root, path.basename(root))
+    if (danglingRoot) yield* collect(source, ".", root, root)
     for (const entry of sorted(yield* fs.readDirectory(root))) {
       if (entry.startsWith(".") || (danglingRoot && entry === "SKILL.md")) continue
       const lexical = path.join(root, entry)
-      // A rejected entry is never opened: its claim is its entry name only.
+      // A rejected entry is never opened.
       const resolved = yield* Effect.result(resource(root, entry))
       if (Result.isFailure(resolved)) {
-        invalid.push({ source, relative: entry, path: lexical, claim: "known", claims: [entry], error: resolved.failure })
+        invalid.push({ source, relative: entry, path: lexical, error: resolved.failure })
         continue
       }
       const dir = resolved.success
       if (!(yield* isDirectory(fs, dir).pipe(Effect.orElseSucceed(() => false)))) continue
       if (!(yield* exists(fs, path.join(dir, "SKILL.md"))) && !(yield* isLink(fs, path.join(dir, "SKILL.md")))) continue
-      yield* collect(source, entry, lexical, dir, entry)
+      yield* collect(source, entry, lexical, dir)
     }
   }
   return { candidates, invalid } satisfies Inventory
@@ -327,35 +242,30 @@ export const selectedIds = (base: ReadonlyArray<string>, add: ReadonlyArray<stri
   sorted([...new Set([...base, ...add])].filter((id) => !exclude.includes(id)))
 
 /**
- * Pure: the single discovered candidate whose native name is `id`. An invalid
- * bundle never lets the choice silently move: one that claims `id` alone fails
- * with its own error, and beside valid matches the name is ambiguous; one whose
- * claim is unknown makes every name with a candidate ambiguous, naming it.
+ * Pure: the single discovered candidate whose native name is `id`. While any
+ * invalid bundle is skipped its name is unknown, so a name-only selection
+ * fails SKILL_AMBIGUOUS, naming each skipped bundle and its diagnostic, rather
+ * than silently resolving; an explicit binding is unaffected.
  */
 export const pickByName = (
   all: ReadonlyArray<Candidate>,
   id: string,
   invalid: ReadonlyArray<InvalidBundle> = []
-): Result.Result<Candidate, SelectionError | SkillError | FileAccessError> => {
-  const matches = all.filter((skill) => skill.name === id)
-  const blocked = invalid.filter((bundle) => bundle.claims.includes(id))
-  const uncertain = invalid.filter((bundle) => bundle.claim === "unknown" && !bundle.claims.includes(id))
-  const describe = (bundles: ReadonlyArray<InvalidBundle>) => bundles.map((bundle) => `${bundle.path} [${bundle.error.code}]`).join(", ")
-  if (matches.length === 0) {
-    if (blocked.length === 1) return Result.fail(blocked[0]!.error)
-    if (blocked.length === 0) return Result.fail(selectionError("SKILL_MISSING", `missing skill: ${id}; add explicit binding`))
-  } else if (blocked.length === 0 && uncertain.length === 0) {
-    if (matches.length === 1) return Result.succeed(matches[0]!)
-    return Result.fail(selectionError("SKILL_AMBIGUOUS", `ambiguous skill: ${id}; add explicit binding`))
+): Result.Result<Candidate, SelectionError> => {
+  if (invalid.length) {
+    const skipped = invalid.map((bundle) => `${bundle.path} [${bundle.error.code}: ${bundle.error.message}]`).join("; ")
+    return Result.fail(selectionError(
+      "SKILL_AMBIGUOUS",
+      `ambiguous skill: ${id}; skipped invalid bundle(s) may claim this name: ${skipped}; fix them or add explicit binding`
+    ))
   }
-  const reasons = [
-    ...(blocked.length ? [`invalid bundle ${describe(blocked)} also claims this name`] : []),
-    ...(uncertain.length ? [`invalid bundle ${describe(uncertain)} has an undeterminable name and may claim it`] : [])
-  ]
-  return Result.fail(selectionError(
-    "SKILL_AMBIGUOUS",
-    `ambiguous skill: ${id}; ${reasons.join("; ")}; beside ${matches.length} valid bundle(s); fix it or add explicit binding`
-  ))
+  const matches = all.filter((skill) => skill.name === id)
+  if (matches.length === 1) return Result.succeed(matches[0]!)
+  return Result.fail(
+    matches.length
+      ? selectionError("SKILL_AMBIGUOUS", `ambiguous skill: ${id}; add explicit binding`)
+      : selectionError("SKILL_MISSING", `missing skill: ${id}; add explicit binding`)
+  )
 }
 
 /** Pure: native names and canonical paths must both be unique. */

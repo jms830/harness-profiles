@@ -71,14 +71,15 @@ describe("selection parity", () => {
       for (const key of Object.keys(f.data)) delete f.data[key]
       Object.assign(f.data, old)
     }
-    fs.symlinkSync(path.join(f.root, "drafts/draft"), path.join(f.root, "authored/escape"), "dir"); f.save()
+    fs.symlinkSync(path.join(f.root, "drafts/draft"), path.join(f.root, "authored/escape"), "dir")
+    f.data.bindings.alpha = { source: "authored", path: "alpha" }; f.data.bindings.gamma = { source: "managed", path: "gamma" }; f.save()
     // An escaping entry is skipped (reported by scanInventory) and can never be granted.
     await run(validateAll(f.file))
     expect((await run(Effect.flatMap(loadManifest(f.file), scanInventory))).invalid.map((i) => i.error.code)).toEqual(["RESOURCE_UNSAFE"])
-    f.data.profiles.dev.add = ["gamma", "escape"]; f.save()
+    f.data.bindings.escape = { source: "authored", path: "escape" }; f.data.profiles.dev.add = ["gamma", "escape"]; f.save()
     expect(await message(validateAll(f.file))).toMatch(/^RESOURCE_UNSAFE: resource escapes canonical root/)
     f.data.profiles.dev.add = ["gamma", "draft"]; f.save()
-    expect(await message(validateAll(f.file))).toMatch(/^SKILL_MISSING: missing skill: draft/)
+    expect(await message(validateAll(f.file))).toMatch(/^SKILL_AMBIGUOUS: ambiguous skill: draft; skipped invalid bundle/)
     expect(fs.existsSync(f.data.stateRoot)).toBe(false)
   })
 
@@ -87,6 +88,7 @@ describe("selection parity", () => {
     expect(await message(validateAll(f.file))).toMatch(/unsafe binding/); delete f.data.bindings.unused
     f.data.targets.pi.prefixArgs = ["--skill", "ambient"]; f.save()
     expect(await message(validateAll(f.file))).toMatch(/entrypoint/); delete f.data.targets.pi.prefixArgs; f.save()
+    f.data.bindings.alpha = { source: "authored", path: "alpha" }; f.save()
     f.write("authored/alpha/SKILL.md", "---\nname: alpha\nname: hidden\ndescription: Duplicate fixture\n---\n")
     expect(await message(validateAll(f.file))).toMatch(/^SKILL_FRONTMATTER: malformed.*frontmatter/)
   })
@@ -120,7 +122,7 @@ describe("selection parity", () => {
   })
 
   test("complete YAML syntax is validated, including malformed optional fields", async () => {
-    const f = fixture()
+    const f = fixture(); f.data.bindings.alpha = { source: "authored", path: "alpha" }; f.save()
     for (const optional of ["metadata:\n  compatibility: [unterminated", "metadata:\n  values: {unterminated: value", 'metadata:\n  value: "unterminated', "metadata:\n  value: *undefined-alias", "metadata: {}\nmetadata: {}"]) {
       f.write("authored/alpha/SKILL.md", `---\nname: alpha\ndescription: Valid nonempty description\n${optional}\n---\n# Fixture\n`)
       expect(await message(validateAll(f.file))).toMatch(/^SKILL_FRONTMATTER: malformed.*frontmatter/)
@@ -142,7 +144,8 @@ describe("selection parity", () => {
   })
 
   test("malformed SKILL and unsafe skill names are typed failures", async () => {
-    const f = fixture(); f.write("authored/alpha/SKILL.md", "# no metadata")
+    const f = fixture(); f.data.bindings.alpha = { source: "authored", path: "alpha" }; f.save()
+    f.write("authored/alpha/SKILL.md", "# no metadata")
     expect(await message(validateAll(f.file))).toMatch(/^SKILL_FRONTMATTER: malformed/)
     f.write("authored/alpha/SKILL.md", "---\nname: Not Safe\ndescription: ok\n---\n")
     expect(await message(validateAll(f.file))).toBe(`SKILL_NAME: skill name must be a safe identifier (${path.join(f.root, "authored/alpha/SKILL.md")})`)
