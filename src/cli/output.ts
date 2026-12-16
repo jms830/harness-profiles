@@ -6,6 +6,7 @@
  */
 import { Console, Effect, Layer, Runtime, Schema } from "effect"
 import { CliError, CliOutput } from "effect/cli"
+import type { InvalidBundle } from "../domain/skills.ts"
 
 /**
  * Any expected failure with a stable code and a value-safe message. Domain and
@@ -80,6 +81,21 @@ export const renderError = (error: RenderableError, format: OutputFormat): strin
   format === "json"
     ? JSON.stringify({ error: { tag: error._tag, code: error.code, message: error.message } })
     : `hprof: error[${error.code}]: ${error.message}`
+
+/** One deterministic stderr record for a non-fatal diagnostic. */
+export const renderWarning = (code: string, message: string): string => `hprof: warning[${code}]: ${message}`
+
+/** Value-safe JSON form of a skipped invalid skill bundle. */
+export const skippedBundle = (bundle: InvalidBundle) =>
+  ({ source: bundle.source, relative: bundle.relative, path: bundle.path, code: bundle.error.code, message: bundle.error.message })
+
+/** Warn (stderr) about each invalid bundle the shared inventory skipped. */
+export const warnSkippedBundles = (invalid: ReadonlyArray<InvalidBundle>) =>
+  Effect.forEach(invalid, (bundle) =>
+    Console.error(renderWarning(
+      "SKILL_BUNDLE_SKIPPED",
+      `skipped invalid skill bundle ${bundle.path} (source ${bundle.source}): ${bundle.error.code}: ${bundle.error.message}`
+    )), { discard: true })
 
 /** Render expected domain failures of a command handler, then exit 1. */
 export const renderFailures = (format: OutputFormat) =>

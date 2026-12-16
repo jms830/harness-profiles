@@ -6,7 +6,7 @@ import * as path from "node:path"
 import { SelectedBindings } from "../domain/bindings.ts"
 import { AgentIds, Identifier, loadManifest } from "../domain/manifest.ts"
 import { isSingleLineText } from "../domain/paths.ts"
-import { resolveProfile } from "../domain/skills.ts"
+import { resolveProfile, scanInventory } from "../domain/skills.ts"
 import { capabilityFor, planProfile, type Mode } from "../domain/plan.ts"
 import { LaunchContributor } from "../launch/contributor.ts"
 import { launchProfile } from "../launch/lifetime.ts"
@@ -16,7 +16,7 @@ import { previewRegistration } from "../workspace/registration.ts"
 import { approvalFlags, show } from "./workspace.ts"
 import { registeredSelection } from "./registered-selection.ts"
 import { exitWith, nativeTail } from "./run.ts"
-import { renderFailures } from "./output.ts"
+import { renderFailures, warnSkippedBundles } from "./output.ts"
 import { Stdio } from "effect"
 
 export { registrationFile } from "../workspace/registration.ts"
@@ -68,6 +68,8 @@ export const launchCommand = Command.make("launch", {
     const forwarded = [...(Option.isSome(model) ? ["--model", model.value] : []), ...(dangerouslySkipPermissions ? ["--dangerously-skip-permissions"] : []), ...native]
     const replan = Effect.flatMap(loadManifest(registration.manifest), (loaded) => planProfile(loaded, id, agent, mode))
     const plan = yield* replan
+    // The plan resolved, so no skipped bundle is selected: report each once, then launch.
+    yield* warnSkippedBundles((yield* scanInventory(manifest)).invalid)
     if (mode === "degraded") {
       const context = plan.nativeContext
       if ("harness" in context && context.harness === "claude" && context.modelVisibleSkills === "profile-only") {

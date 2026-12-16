@@ -6,7 +6,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import { loadManifest } from "../../../src/domain/manifest.ts"
 import { capabilities, planProfile } from "../../../src/domain/plan.ts"
-import { inventory, resolveProfile } from "../../../src/domain/skills.ts"
+import { inventory, resolveProfile, scanInventory } from "../../../src/domain/skills.ts"
 import { failure, fixture, run } from "./fixture.ts"
 
 /** Old `hprof validate`: load + resolve every profile. */
@@ -72,6 +72,10 @@ describe("selection parity", () => {
       Object.assign(f.data, old)
     }
     fs.symlinkSync(path.join(f.root, "drafts/draft"), path.join(f.root, "authored/escape"), "dir"); f.save()
+    // An escaping entry is skipped (reported by scanInventory) and can never be granted.
+    await run(validateAll(f.file))
+    expect((await run(Effect.flatMap(loadManifest(f.file), scanInventory))).invalid.map((i) => i.error.code)).toEqual(["RESOURCE_UNSAFE"])
+    f.data.profiles.dev.add = ["gamma", "draft"]; f.save()
     expect(await message(validateAll(f.file))).toMatch(/^RESOURCE_UNSAFE: resource escapes canonical root/)
     expect(fs.existsSync(f.data.stateRoot)).toBe(false)
   })

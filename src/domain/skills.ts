@@ -7,7 +7,7 @@
 import { Effect, FileSystem, Result, Schema } from "effect"
 import * as path from "node:path"
 import { parse as parseYaml } from "yaml"
-import { fromPlatformError, SelectionError, SkillError } from "./errors.ts"
+import { type FileAccessError, fromPlatformError, SelectionError, SkillError } from "./errors.ts"
 import { firstIssuePath, type Manifest, type Origin } from "./manifest.ts"
 import { decodeUtf8, digest, inside, isIdentifier, isSafeResourcePath, isSingleLineText } from "./paths.ts"
 
@@ -29,6 +29,20 @@ export interface SelectedSkill extends SkillBundle {
   readonly relative?: string
   readonly origin: Origin
   readonly owner: string
+}
+/** An approved-source entry that looked like a bundle but could not be read as one. */
+export interface InvalidBundle {
+  readonly source: string
+  /** Entry under the canonical source root, or "." when the root itself is the bundle. */
+  readonly relative: string
+  readonly path: string
+  /** Native names it may claim: its directory name and, when parseable, its frontmatter name. */
+  readonly claims: ReadonlyArray<string>
+  readonly error: SkillError | SelectionError | FileAccessError
+}
+export interface Inventory {
+  readonly candidates: ReadonlyArray<Candidate>
+  readonly invalid: ReadonlyArray<InvalidBundle>
 }
 export interface Resolution {
   readonly profile: string
@@ -126,8 +140,31 @@ export const resource = Effect.fnUntraced(function*(root: string, relative: stri
 const sorted = <A>(values: ReadonlyArray<A>, compare?: (a: A, b: A) => number): Array<A> => [...values].sort(compare)
 const byKey = <A>(a: readonly [string, A], b: readonly [string, A]) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
 
-/** Every approved bundle across all sources; drafts are never listed. */
-export const inventory = Effect.fnUntraced(function*(manifest: Manifest) {
+/** A SKILL.md entry is present, even as a dangling link (which `exists` reports as absent). */
+const hasSkillFile = (fs: FileSystem.FileSystem, dir: string) => {
+  const file = path.join(dir, "SKILL.md")
+  return Effect.flatMap(exists(fs, file), (present) =>
+    present ? Effect.succeed(true) : fs.readLink(file).pipe(Effect.as(true), Effect.orElseSucceed(() => false)))
+}
+
+/** Best effort: names an unreadable bundle could claim, so skipping it never re-points a name. */
+const claimsOf = (fs: FileSystem.FileSystem, dir: string) =>
+  fs.readFile(path.join(dir, "SKILL.md")).pipe(
+    Effect.map((bytes) => {
+      const front = frontmatterDocument(decodeUtf8(bytes))
+      return Result.isSuccess(front) && typeof front.success.name === "string" ? [front.success.name] : []
+    }),
+    Effect.orElseSucceed((): Array<string> => []),
+    Effect.map((names) => [...new Set([path.basename(dir), ...names])])
+  )
+
+/**
+ * Every approved bundle across all sources; drafts are never listed. A source
+ * layout problem fails the scan; a single unreadable bundle (escaping or
+ * broken SKILL.md, bad frontmatter, entry escaping its root) is recorded in
+ * `invalid` and skipped, so it only fails a profile that selects it.
+ */
+export const scanInventory = Effect.fnUntraced(function*(manifest: Manifest) {
   const fs = yield* FileSystem.FileSystem
   const sources = Object.values(manifest.data.sources)
   const roots = yield* Effect.forEach(sources, (source) => fs.realPath(source.root))
@@ -139,6 +176,18 @@ export const inventory = Effect.fnUntraced(function*(manifest: Manifest) {
     return yield* selectionError("SOURCE_LAYOUT", "canonical approved source roots overlap; declare one update owner")
   }
   const candidates: Array<Candidate> = []
+  const invalid: Array<InvalidBundle> = []
+  /** Read one bundle; on failure record it as invalid instead of failing the scan. */
+  const collect = (source: string, relative: string, lexical: string, read: Effect.Effect<SkillBundle | undefined, SkillError | SelectionError | FileAccessError, FileSystem.FileSystem>) =>
+    read.pipe(
+      Effect.flatMap((bundle) => Effect.sync(() => {
+        const spec = manifest.data.sources[source]!
+        if (bundle) candidates.push({ ...bundle, source, relative, origin: spec.origin, owner: spec.owner })
+      })),
+      Effect.catch((error) => Effect.flatMap(claimsOf(fs, lexical), (claims) => Effect.sync(() => {
+        invalid.push({ source, relative, path: lexical, claims, error })
+      })))
+    )
   for (const [source, spec] of sorted(Object.entries(manifest.data.sources), byKey)) {
     const root = yield* fs.realPath(spec.root)
     if (!(yield* isDirectory(fs, root))) return yield* selectionError("SOURCE_LAYOUT", "source root must be directory")
@@ -147,34 +196,55 @@ export const inventory = Effect.fnUntraced(function*(manifest: Manifest) {
     }
     // A discovered canonical bundle can be a source itself. This avoids scanning unrelated
     // siblings or following default-discovery links that escape a catalog root.
-    if (yield* exists(fs, path.join(root, "SKILL.md"))) {
-      candidates.push({ ...(yield* readSkill(root)), source, relative: ".", origin: spec.origin, owner: spec.owner })
+    if (yield* hasSkillFile(fs, root)) {
+      yield* collect(source, ".", root, readSkill(root))
       continue
     }
     for (const entry of sorted(yield* fs.readDirectory(root))) {
       if (entry.startsWith(".")) continue
-      const dir = yield* resource(root, entry)
-      if (!(yield* isDirectory(fs, dir))) continue
-      if (!(yield* exists(fs, path.join(dir, "SKILL.md")))) continue
-      candidates.push({ ...(yield* readSkill(dir)), source, relative: entry, origin: spec.origin, owner: spec.owner })
+      yield* collect(source, entry, path.join(root, entry), Effect.gen(function*() {
+        const dir = yield* resource(root, entry)
+        if (!(yield* isDirectory(fs, dir)) || !(yield* hasSkillFile(fs, dir))) return undefined
+        return yield* readSkill(dir)
+      }).pipe(Effect.mapError((error) => error._tag === "PlatformError" ? fromPlatformError(error) : error)))
     }
   }
-  return candidates
+  return { candidates, invalid } satisfies Inventory
 }, Effect.mapError((error) => error._tag === "PlatformError" ? fromPlatformError(error) : error))
+
+/** Every valid approved bundle across all sources (invalid ones are skipped; see `scanInventory`). */
+export const inventory = (manifest: Manifest) => Effect.map(scanInventory(manifest), (scan): ReadonlyArray<Candidate> => scan.candidates)
 
 /** Pure: base ∪ add minus exclude, sorted, without duplicates. */
 export const selectedIds = (base: ReadonlyArray<string>, add: ReadonlyArray<string>, exclude: ReadonlyArray<string>): Array<string> =>
   sorted([...new Set([...base, ...add])].filter((id) => !exclude.includes(id)))
 
-/** Pure: the single discovered candidate whose native name is `id`. */
-export const pickByName = (all: ReadonlyArray<Candidate>, id: string): Result.Result<Candidate, SelectionError> => {
+/**
+ * Pure: the single discovered candidate whose native name is `id`. An invalid
+ * bundle that may claim `id` never lets the choice silently move: alone it
+ * fails with its own error; beside valid matches the name is ambiguous.
+ */
+export const pickByName = (
+  all: ReadonlyArray<Candidate>,
+  id: string,
+  invalid: ReadonlyArray<InvalidBundle> = []
+): Result.Result<Candidate, SelectionError | SkillError | FileAccessError> => {
   const matches = all.filter((skill) => skill.name === id)
-  if (matches.length === 1) return Result.succeed(matches[0]!)
-  return Result.fail(
-    matches.length
-      ? selectionError("SKILL_AMBIGUOUS", `ambiguous skill: ${id}; add explicit binding`)
-      : selectionError("SKILL_MISSING", `missing skill: ${id}; add explicit binding`)
-  )
+  const blocked = invalid.filter((bundle) => bundle.claims.includes(id))
+  if (blocked.length === 0) {
+    if (matches.length === 1) return Result.succeed(matches[0]!)
+    return Result.fail(
+      matches.length
+        ? selectionError("SKILL_AMBIGUOUS", `ambiguous skill: ${id}; add explicit binding`)
+        : selectionError("SKILL_MISSING", `missing skill: ${id}; add explicit binding`)
+    )
+  }
+  if (matches.length === 0 && blocked.length === 1) return Result.fail(blocked[0]!.error)
+  const described = blocked.map((bundle) => `${bundle.path} [${bundle.error.code}]`).join(", ")
+  return Result.fail(selectionError(
+    "SKILL_AMBIGUOUS",
+    `ambiguous skill: ${id}; invalid bundle ${described} also claims this name beside ${matches.length} valid bundle(s); fix it or add explicit binding`
+  ))
 }
 
 /** Pure: native names and canonical paths must both be unique. */
@@ -188,7 +258,7 @@ export const resolveProfile = Effect.fnUntraced(function*(manifest: Manifest, pr
   const { data } = manifest
   if (!Object.hasOwn(data.profiles, profileId)) return yield* selectionError("PROFILE_UNKNOWN", `unknown profile: ${profileId}`)
   const profile = data.profiles[profileId]!
-  const all = yield* inventory(manifest)
+  const { candidates: all, invalid } = yield* scanInventory(manifest)
   const selected: Array<SelectedSkill> = []
   for (const id of selectedIds(data.base, profile.add, profile.exclude)) {
     if (Object.hasOwn(data.bindings, id)) {
@@ -200,7 +270,7 @@ export const resolveProfile = Effect.fnUntraced(function*(manifest: Manifest, pr
       }
       selected.push({ id, ...(yield* readSkill(dir)), source: binding.source, origin: source.origin, owner: source.owner })
     } else {
-      selected.push({ id, ...(yield* Effect.fromResult(pickByName(all, id))) })
+      selected.push({ id, ...(yield* Effect.fromResult(pickByName(all, id, invalid))) })
     }
   }
   if (hasCollision(selected)) return yield* selectionError("SKILL_COLLISION", "native skill name/path collision")
