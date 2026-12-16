@@ -29,6 +29,7 @@ import { launchProfile, type NativeOutcome } from "../launch/lifetime.ts"
 import { ViewHost } from "../views/host.ts"
 import { files, lstat, safeDirectory } from "../views/metadata.ts"
 import { removeView, viewLocation } from "../views/transactions.ts"
+import { warnSkipped } from "../reporting/skipped.ts"
 
 export class TrialError extends Schema.TaggedError<TrialError>()("TrialError", {
   code: Schema.Literals(["TRIAL_NO_DRAFT_ROOT", "TRIAL_NAME_COLLISION", "TRIAL_MANIFEST_DRIFT"]),
@@ -87,6 +88,7 @@ export const trialProfile = (manifest: Manifest, profile: string, sourceId: stri
     const draftRoot = source.draftRoot
     const draft = yield* readSkill(yield* resource(draftRoot, relative))
     const selection = yield* resolveProfile(manifest, profile)
+    yield* warnSkipped(selection.skipped)
     if (selection.selected.some((skill) => skill.name === draft.name)) {
       return yield* new TrialError({ code: "TRIAL_NAME_COLLISION", message: "trial native skill name collides with granted skill; use an explicitly named variant" })
     }

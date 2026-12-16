@@ -43,6 +43,7 @@ import * as path from "node:path"
 import type { Manifest } from "../../domain/manifest.ts"
 import { viewContext } from "../../domain/plan.ts"
 import { resolveProfile } from "../../domain/skills.ts"
+import { warnSkipped } from "../../reporting/skipped.ts"
 import { pathToFileURL } from "node:url"
 import { isAbsoluteWithoutTraversal } from "../../domain/paths.ts"
 import { childEnvironment, defaultContribution } from "../../launch/invocation.ts"
@@ -192,6 +193,7 @@ export const runT3Host = Effect.fnUntraced(function*(manifest: Manifest, invocat
     catch: () => t3Error("T3_HOST_UNAVAILABLE", "the caller working directory is not accessible")
   })
   const selection = yield* resolveProfile(manifest, profile)
+  yield* warnSkipped(selection.skipped)
   const context = yield* viewContext(manifest, profile, "pi")
   const definition = manifest.data.profiles[profile]!
   // Explicitly selected profile MCP only (base ∪ add − exclude); no ambient discovery.

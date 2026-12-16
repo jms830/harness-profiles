@@ -13,12 +13,13 @@ import { previewMigration, previewSplit, writeMigration, writeSplit } from "../a
 import { AdoptionError, fromPlatformError } from "../domain/errors.ts"
 import { AgentIds, Identifier, loadManifest, validateManifestData, type ManifestData } from "../domain/manifest.ts"
 import { canonicalPath, Modes, planProfile } from "../domain/plan.ts"
-import { resolveProfile, scanInventory } from "../domain/skills.ts"
+import { resolveProfile, scanInventory, skippedBundle } from "../domain/skills.ts"
+import { warnSkipped } from "../reporting/skipped.ts"
 import { harnessDescriptor, instructions, Protocols, Surfaces } from "../exports/descriptors.ts"
 import { fail } from "../workspace/files.ts"
 import { registerInitialManifest, registrationFile } from "../workspace/registration.ts"
 import { defaultLaunchAgents } from "./named.ts"
-import { renderFailures, skippedBundle, warnSkippedBundles } from "./output.ts"
+import { renderFailures } from "./output.ts"
 import { jsonFlag } from "./plan.ts"
 import { selfInvocation } from "./selfInvocation.ts"
 
@@ -32,18 +33,19 @@ const print = (json: boolean, value: unknown, human: () => string) => Console.lo
 export const validateCommand = Command.make("validate", { manifest: manifestArg, json: jsonFlag }, ({ json, manifest }) =>
   Effect.gen(function*() {
     const loaded = yield* loadManifest(manifest)
-    for (const id of Object.keys(loaded.data.profiles)) yield* resolveProfile(loaded, id)
-    // Every profile resolved, so no invalid bundle is selected; list the skipped ones.
-    const { invalid } = yield* scanInventory(loaded)
-    if (!json) yield* warnSkippedBundles(invalid)
-    yield* print(json, invalid.length ? { valid: true, skipped: invalid.map(skippedBundle) } : { valid: true }, () =>
-      `valid: ${Object.keys(loaded.data.profiles).length} profile(s) resolve${invalid.length ? `; ${invalid.length} invalid skill bundle(s) skipped (not selected)` : ""}`)
+    const ids = Object.keys(loaded.data.profiles)
+    // Every profile resolves, so no invalid bundle is selected; report the ones its inventory skipped.
+    const resolutions = yield* Effect.forEach(ids, (id) => resolveProfile(loaded, id))
+    const skipped = ids.length ? resolutions[0]!.skipped ?? [] : (yield* scanInventory(loaded)).invalid.map(skippedBundle)
+    yield* warnSkipped(skipped, json ? "json" : "human")
+    yield* print(json, skipped.length ? { valid: true, skipped } : { valid: true }, () =>
+      `valid: ${ids.length} profile(s) resolve${skipped.length ? `; ${skipped.length} invalid skill bundle(s) skipped (not selected)` : ""}`)
   }).pipe(renderFailures(json ? "json" : "human"))).pipe(Command.withDescription("Validate the manifest and resolve every profile's skills; list invalid, unselected bundles (read-only)"))
 
 export const listCommand = Command.make("list", { manifest: manifestArg, json: jsonFlag }, ({ json, manifest }) =>
   Effect.gen(function*() {
     const { candidates: all, invalid } = yield* scanInventory(yield* loadManifest(manifest))
-    if (!json) yield* warnSkippedBundles(invalid)
+    yield* warnSkipped(invalid.map(skippedBundle), json ? "json" : "human")
     yield* print(json, all, () => all.map((skill) => `${skill.name}\t${skill.source}\t${skill.origin}\t${skill.path}`).join("\n"))
   }).pipe(renderFailures(json ? "json" : "human"))).pipe(Command.withDescription("List canonical skills discovered in every approved source (read-only)"))
 
