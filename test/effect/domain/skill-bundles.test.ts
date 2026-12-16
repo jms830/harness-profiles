@@ -220,7 +220,7 @@ const spying = () => {
   })).pipe(Layer.provide(BunFileSystem.layer))
   const scanWith = (file: string) =>
     Effect.runPromise(Effect.flatMap(loadManifest(file), scanInventory).pipe(Effect.provide(layer)) as Effect.Effect<any, any>)
-  return { calls, scanWith }
+  return { calls, scanWith, layer }
 }
 const under = (root: string, file: string) => file === root || file.startsWith(`${root}${path.sep}`)
 const mkfifo = (file: string) => expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0)
@@ -260,6 +260,13 @@ describe("review fixes: no reads through rejected paths, honest name claims", ()
       ["inner-fifo", "SKILL_UNREADABLE"], ["to-fifo", "SKILL_ESCAPES_BUNDLE"], ["to-fifo-dir", "RESOURCE_UNSAFE"]
     ])
     expect(report.invalid[0]!.error.message).toContain("not a regular file")
+    // A FIFO's name claim is undeterminable: name-only selections with a candidate fail loudly, naming it.
+    expect(report.invalid.map((i) => i.claim)).toEqual(["unknown", "unknown", "known"])
+    const failed = await resolveFailure(f.file)
+    expect(failed.code).toBe("SKILL_AMBIGUOUS")
+    expect(failed.message).toContain(internalBundle); expect(failed.message).toContain(escapingBundle)
+    // Explicit bindings are unaffected by the uncertainty.
+    f.data.bindings.alpha = { source: "authored", path: "alpha" }; f.data.bindings.gamma = { source: "managed", path: "gamma" }; f.save()
     expect(await resolveIds(f.file)).toEqual(["alpha", "gamma"])
   }, 10_000)
 
@@ -343,5 +350,83 @@ describe("review fixes: no reads through rejected paths, honest name claims", ()
     const without = await plan(f.file)
     expect(without.skipped).toBeUndefined()
     expect(without.id).toBe(withSkipped.id)
+  })
+})
+
+describe("review round 2: claims from YAML nodes, bounded safe reads, unknown claims fail loudly", () => {
+  test("an indented, valid top-level name survives malformed YAML elsewhere (recovered from YAML nodes)", async () => {
+    const f = fixture()
+    const legacy = path.join(f.root, "manual/legacy"); fs.mkdirSync(legacy)
+    f.write("manual/legacy/SKILL.md", "---\n  name: alpha\n  description: Old copy\n  metadata: {broken: [\n---\n# Legacy\n")
+    expect((await scan(f.file)).invalid.map((i) => [i.relative, i.claim, i.claims])).toEqual([["legacy", "known", ["alpha"]]])
+    const failed = await resolveFailure(f.file)
+    expect(failed.code).toBe("SKILL_AMBIGUOUS")
+    expect(failed.message).toMatch(/^ambiguous skill: alpha; /)
+    expect(failed.message).toContain(legacy)
+  })
+
+  test("an escaping SKILL.md with a long body still claims its name (bounded frontmatter prefix, not a whole-file cutoff)", async () => {
+    const f = fixture()
+    const { bundle, target } = escaping(f, "legacy", "alpha")
+    fs.appendFileSync(target, "x".repeat(600 * 1024))
+    expect((await scan(f.file)).invalid.map((i) => [i.relative, i.claim, i.claims])).toEqual([["legacy", "known", ["alpha"]]])
+    const failed = await resolveFailure(f.file)
+    expect(failed.code).toBe("SKILL_AMBIGUOUS")
+    expect(failed.message).toContain(bundle)
+  })
+
+  test("the claim read of an escaping SKILL.md never goes through FileSystem.readFile", async () => {
+    const f = fixture()
+    const { target } = escaping(f, "legacy", "zeta")
+    const { calls, scanWith } = spying()
+    const report = await scanWith(f.file)
+    expect(report.invalid.map((i: any) => [i.claim, i.claims])).toEqual([["known", ["zeta"]]])
+    expect(calls.filter(([method, file]) => method !== "realPath" && method !== "stat" && file === target)).toEqual([])
+  })
+
+  test("an undeterminable claim fails every name-only selection that has another candidate, naming the bundle", async () => {
+    const f = fixture()
+    // No frontmatter at all, and an unterminated fence: neither has a determinable name.
+    const odd = path.join(f.root, "manual/odd"); fs.mkdirSync(odd)
+    f.write("manual/odd/SKILL.md", "# no metadata\n")
+    let report = await scan(f.file)
+    expect(report.invalid.map((i) => [i.relative, i.claim, i.claims])).toEqual([["odd", "unknown", ["odd"]]])
+    let failed = await resolveFailure(f.file)
+    expect(failed.code).toBe("SKILL_AMBIGUOUS")
+    expect(failed.message).toMatch(/^ambiguous skill: alpha; /)
+    expect(failed.message).toContain(odd)
+    expect(failed.message).toContain("undeterminable")
+    f.write("manual/odd/SKILL.md", "---\nname: alpha\ndescription: never closed\n")
+    report = await scan(f.file)
+    expect(report.invalid.map((i) => i.claim)).toEqual(["unknown"])
+    expect((await resolveFailure(f.file)).code).toBe("SKILL_AMBIGUOUS")
+    // Without the uncertain bundle, the same profile resolves.
+    fs.rmSync(odd, { recursive: true })
+    expect(await resolveIds(f.file)).toEqual(["alpha", "gamma"])
+  })
+
+  test("selecting an escaping directory by entry name names the entry and its resolved target", async () => {
+    const f = fixture()
+    const outside = f.skill("elsewhere/real", "real")
+    const link = path.join(f.root, "manual/escape-dir")
+    fs.symlinkSync(outside, link, "dir")
+    f.data.profiles.dev.add = ["gamma", "escape-dir"]; f.save()
+    const failed = await resolveFailure(f.file)
+    expect(failed.code).toBe("RESOURCE_UNSAFE")
+    expect(failed.message).toMatch(/^resource escapes canonical root/)
+    expect(failed.message).toContain(link)
+    expect(failed.message).toContain(outside)
+  })
+
+  test("resolveProfile can resolve against one supplied inventory, reporting exactly its skips without rescanning", async () => {
+    const f = fixture()
+    escaping(f, "linked")
+    const manifest = await run(loadManifest(f.file))
+    const inventoryScan = await run(scanInventory(manifest))
+    const { calls, layer } = spying()
+    const resolution = await Effect.runPromise(resolveProfile(manifest, "dev", inventoryScan).pipe(Effect.provide(layer)) as Effect.Effect<any, any>)
+    expect(resolution.selected.map((s: any) => s.id)).toEqual(["alpha", "gamma"])
+    expect(resolution.skipped.map((s: any) => s.relative)).toEqual(["linked"])
+    expect(calls.filter(([method]) => method === "readDirectory")).toEqual([])
   })
 })
