@@ -79,6 +79,18 @@ describe("launch with an invalid skill bundle", () => {
     expect(launched.err).not.toContain("SKILL_BUNDLE_SKIPPED")
   })
 
+  test("`hprof trial` reports the skips of the plan it launches, including a malformed sibling draft", () => {
+    const f = fixture()
+    native(f, "console.log(JSON.stringify({ ok: true }))")
+    fs.mkdirSync(path.join(f.root, "drafts/broken"))
+    fs.writeFileSync(path.join(f.root, "drafts/broken/SKILL.md"), "---\nname: broken\ndescription: [\n---\n")
+    const r = cli(f, ["trial", f.file, "dev", "authored", "draft", "--"])
+    expect(r.code, r.err).toBe(0)
+    expect(JSON.parse(r.out)).toEqual({ ok: true })
+    expect(occurrences(r.err, `hprof: warning[SKILL_BUNDLE_SKIPPED]: skipped invalid skill bundle ${path.join(f.root, "drafts/broken")}`)).toBe(1)
+    expect(occurrences(r.err, "SKILL_BUNDLE_SKIPPED")).toBe(1)
+  })
+
   test("no warning when every bundle is valid", () => {
     const f = fixture()
     native(f, "console.log('ok')", "codex")

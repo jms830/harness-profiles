@@ -34,9 +34,10 @@ export const validateCommand = Command.make("validate", { manifest: manifestArg,
   Effect.gen(function*() {
     const loaded = yield* loadManifest(manifest)
     const ids = Object.keys(loaded.data.profiles)
-    // Every profile resolves, so no invalid bundle is selected; report the ones its inventory skipped.
-    const resolutions = yield* Effect.forEach(ids, (id) => resolveProfile(loaded, id))
-    const skipped = ids.length ? resolutions[0]!.skipped ?? [] : (yield* scanInventory(loaded)).invalid.map(skippedBundle)
+    // Every profile resolves against ONE inventory, so the skips reported are exactly the ones selection saw.
+    const scanned = yield* scanInventory(loaded)
+    for (const id of ids) yield* resolveProfile(loaded, id, scanned)
+    const skipped = scanned.invalid.map(skippedBundle)
     yield* warnSkipped(skipped, json ? "json" : "human")
     yield* print(json, skipped.length ? { valid: true, skipped } : { valid: true }, () =>
       `valid: ${ids.length} profile(s) resolve${skipped.length ? `; ${skipped.length} invalid skill bundle(s) skipped (not selected)` : ""}`)

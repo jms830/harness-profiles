@@ -88,7 +88,6 @@ export const trialProfile = (manifest: Manifest, profile: string, sourceId: stri
     const draftRoot = source.draftRoot
     const draft = yield* readSkill(yield* resource(draftRoot, relative))
     const selection = yield* resolveProfile(manifest, profile)
-    yield* warnSkipped(selection.skipped)
     if (selection.selected.some((skill) => skill.name === draft.name)) {
       return yield* new TrialError({ code: "TRIAL_NAME_COLLISION", message: "trial native skill name collides with granted skill; use an explicitly named variant" })
     }
@@ -155,6 +154,8 @@ export const trialProfile = (manifest: Manifest, profile: string, sourceId: stri
       Effect.gen(function*() {
         const session = yield* Effect.exit(restore(Effect.gen(function*() {
           const plan = yield* replan
+          // Report the skips of the plan actually launched (its inventory includes sibling drafts), once.
+          yield* warnSkipped(plan.skipped)
           const contribution = yield* (yield* LaunchContributor).contribute(plan, path.join(plan.viewRoot, plan.id))
           return yield* launchProfile(plan, replan, native, contribution)
         })))
