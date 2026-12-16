@@ -139,7 +139,7 @@ describe("selection parity", () => {
     const f = fixture(); f.write("authored/alpha/SKILL.md", "# no metadata")
     expect(await message(validateAll(f.file))).toMatch(/^SKILL_FRONTMATTER: malformed/)
     f.write("authored/alpha/SKILL.md", "---\nname: Not Safe\ndescription: ok\n---\n")
-    expect(await message(validateAll(f.file))).toBe("SKILL_NAME: skill name must be a safe identifier")
+    expect(await message(validateAll(f.file))).toBe(`SKILL_NAME: skill name must be a safe identifier (${path.join(f.root, "authored/alpha/SKILL.md")})`)
   })
 })
 

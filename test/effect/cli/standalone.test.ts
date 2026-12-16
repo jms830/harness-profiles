@@ -65,7 +65,7 @@ describe("standalone artifact (renamed, relocated, cold)", () => {
     expect(plan.nativeContext.status).toBe("not-yet-resolved")
     expect(fs.existsSync(f.data.stateRoot)).toBe(false)
     f.write("authored/alpha/SKILL.md", "---\nname: alpha\ndescription: [unterminated\n---\n")
-    expect(exec(["plan", f.file, "dev"])).toEqual({ status: 1, stdout: "", stderr: "hprof: error[SKILL_FRONTMATTER]: malformed skill YAML frontmatter\n" })
+    expect(exec(["plan", f.file, "dev"])).toEqual({ status: 1, stdout: "", stderr: `hprof: error[SKILL_FRONTMATTER]: malformed skill YAML frontmatter (${path.join(f.root, "authored/alpha/SKILL.md")})\n` })
   })
 
   test("self-invocation is the relocated binary itself with no script argument", () => {

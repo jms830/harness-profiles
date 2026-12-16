@@ -84,14 +84,31 @@ const exists = (fs: FileSystem.FileSystem, file: string) => fs.exists(file).pipe
 const isDirectory = (fs: FileSystem.FileSystem, file: string) =>
   Effect.map(fs.stat(file), (info) => info.type === "Directory")
 
-/** Read one bundle directory's SKILL.md (which must stay inside the bundle). */
+/** The resolved SKILL.md, or a SKILL_UNREADABLE naming the bundle (and a dangling link's text). */
+const resolveSkillFile = (fs: FileSystem.FileSystem, directory: string, file: string) =>
+  fs.realPath(file).pipe(Effect.catch((error) =>
+    fs.readLink(file).pipe(
+      Effect.map((link) => `SKILL.md in bundle ${directory} is a broken link to ${link} (${error.reason._tag})`),
+      Effect.orElseSucceed(() => `SKILL.md in bundle ${directory} cannot be resolved (${error.reason._tag})`),
+      Effect.flatMap((message) => Effect.fail(skillError("SKILL_UNREADABLE", message)))
+    )))
+
+/**
+ * Read one bundle directory's SKILL.md, which must resolve inside the bundle's
+ * canonical directory (an internal symlink is fine; one leaving the bundle is not).
+ */
 export const readSkill = Effect.fnUntraced(function*(directory: string) {
   const fs = yield* FileSystem.FileSystem
   if (!(yield* isDirectory(fs, directory))) return yield* skillError("SKILL_NOT_DIRECTORY", `skill is not a directory: ${directory}`)
   const file = path.join(directory, "SKILL.md")
-  if (!inside(directory, yield* fs.realPath(file))) return yield* skillError("SKILL_ESCAPES_BUNDLE", "SKILL.md escapes bundle")
+  const target = yield* resolveSkillFile(fs, directory, file)
+  if (!inside(yield* fs.realPath(directory), target)) {
+    return yield* skillError("SKILL_ESCAPES_BUNDLE", `SKILL.md escapes bundle ${directory}: resolves to ${target}`)
+  }
   const body = decodeUtf8(yield* fs.readFile(file))
-  const front = yield* Effect.fromResult(parseFrontmatter(body))
+  const front = yield* Effect.fromResult(parseFrontmatter(body)).pipe(
+    Effect.mapError((error) => skillError(error.code, `${error.message} (${file})`))
+  )
   return { name: front.name, path: directory, fingerprint: digest(body) } satisfies SkillBundle
 }, Effect.mapError((error) => error._tag === "PlatformError" ? fromPlatformError(error) : error))
 
