@@ -98,7 +98,8 @@ const t3Env = (f: Real, extra: Record<string, string> = {}): Record<string, stri
   T3RS_MARKERS: f.markers,
   T3_PI_RUNTIME_MODE: "approval-required",
   T3_PI_MCP_EXTENSION_PATH: f.hook,
-  T3CODE_THREAD_ID: "thread-real-1",
+  // The percent-encoded shape T3 gives delegate_task children.
+  T3CODE_THREAD_ID: "thread:delegated-task:command%3Amcp%3Areal-1%3Adelegate-task%3Areal-1",
   // Stale T3 values that must never reach a probe or a real session's tools.
   T3_STALE_VALUE: "stale",
   ...extra
