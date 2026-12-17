@@ -209,7 +209,8 @@ export const scanInventory = Effect.fnUntraced(function*(manifest: Manifest) {
     // A discovered canonical bundle can be a source itself. This avoids scanning unrelated
     // siblings or following default-discovery links that escape a catalog root.
     const rootFile = path.join(root, "SKILL.md")
-    if (yield* exists(fs, rootFile)) {
+    // Follow links: Windows `exists` can report a dangling link itself as present.
+    if (yield* fs.stat(rootFile).pipe(Effect.as(true), Effect.orElseSucceed(() => false))) {
       yield* collect(source, ".", root, root)
       continue
     }

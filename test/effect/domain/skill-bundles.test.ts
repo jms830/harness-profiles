@@ -57,7 +57,8 @@ describe("readSkill diagnostics and SKILL.md containment", () => {
     const { code, message } = await codeAndMessage(readSkill(bundle))
     expect(code).toBe("SKILL_UNREADABLE")
     expect(message).toContain(bundle)
-    expect(message).toContain("../../nowhere/SKILL.md")
+    // The link text as the platform reads it back (Windows stores separators as backslashes).
+    expect(message).toContain(path.normalize("../../nowhere/SKILL.md"))
   })
 
   test("frontmatter, name and description failures name the SKILL.md they read", async () => {
