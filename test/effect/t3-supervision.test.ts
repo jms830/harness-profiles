@@ -289,6 +289,19 @@ describe("prepareT3Supervision", () => {
     expect(Result.isSuccess(run(w.input({ piVersion: "1.4.1" })))).toBe(true)
   })
 
+  test("delegated-task thread ids (percent-encoded, nested) are accepted; malformed escapes are not", () => {
+    // The shape T3 Code gives a delegate_task child; refusing it stopped every delegated Pi session.
+    const delegated = "thread:delegated-task:command%3Amcp%3A66a54a9f-2733-482d-8235-757cddb73178%3Adelegate-task%3Ad83e6c5e-a90b-4752-8d1d-b16501eeebcf"
+    for (const id of [delegated, delegated.replaceAll("%3A", "%253A"), "thread-7f3a", "c14a2e61-20f6-4be6-8042-a8f3a7329654"]) {
+      const outcome = run(world().input({}, { T3CODE_THREAD_ID: id }))
+      expect(Result.isSuccess(outcome) && outcome.success.environment.get("T3CODE_THREAD_ID")).toBe(id)
+    }
+    const w = world()
+    for (const bad of ["thread:%3", "thread:%zz", "%3Athread", "thread id", "thread/../x", `t${"a".repeat(1024)}`]) {
+      refused(w, w.input({}, { T3CODE_THREAD_ID: bad }), "T3_SUPERVISION_THREAD_INVALID")
+    }
+  })
+
   test("thread id and MCP pair are validated without echoing values", () => {
     const w = world()
     refused(w, w.input({}, { T3CODE_THREAD_ID: undefined }), "T3_SUPERVISION_THREAD_INVALID")

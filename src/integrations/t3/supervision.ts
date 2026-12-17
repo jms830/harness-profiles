@@ -150,7 +150,12 @@ export interface T3Supervision {
 }
 
 const MAX_HOOK_BYTES = 1024 * 1024
-const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
+/**
+ * A T3 thread id. Delegated-task threads embed percent-encoded command ids
+ * (`thread:delegated-task:command%3Amcp%3A<uuid>%3Adelegate-task%3A<uuid>`), and nested
+ * delegation encodes again (`%253A`), so well-formed `%XX` escapes are allowed and the bound is generous.
+ */
+const THREAD_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._:~-]|%[0-9A-Fa-f]{2}){0,1023}$/
 const TOKEN = /^[\x21-\x7e]{1,4096}$/
 const T3_ALIAS_NAMESPACE = "mcp__t3_code__"
 
