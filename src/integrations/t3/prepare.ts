@@ -11,11 +11,12 @@
  *
  * Neither preview nor apply touches T3 settings, models, sign-in, profile
  * definitions or native defaults. The worksheet describes rows an operator may
- * later create through T3's native Add provider UI; it never marks a row
- * creatable. The hprof T3 host source exists (ordinary real sessions,
- * supervision, ownership, caller-group lifetime), but source-compatible is not
- * runtime-qualified: the live pilot through T3's UI and a real provider turn
- * has not run. claude-bridge rows also carry the managed-policy gate.
+ * later create through T3's native Add provider UI. A row is creatable only
+ * when its runtime is qualified and its facade is installed exactly. The
+ * ordinary `pi` variant is runtime-qualified: live T3 pilots ran real provider
+ * turns through it (see docs/t3-pi-acceptance.md). `claude-bridge` rows stay
+ * unqualified: their live pilot has not run and they carry the managed-policy
+ * gate.
  */
 import { Effect, FileSystem } from "effect"
 import { isPlatformError } from "effect/PlatformError"
@@ -43,7 +44,7 @@ export interface PrepareOptions {
 
 export type FacadeAction = "create" | "update" | "unchanged" | "collision" | "blocked"
 
-/** Runtime blockers reported truthfully for every row: source exists, live qualification does not. */
+/** claude-bridge: source exists, but no live T3 pilot has run through it. */
 export const PILOT_BLOCKER = "live-pilot-unexecuted"
 /** claude-bridge: real Bridge sessions are refused (Claude managed policy settings; see bridge.ts). */
 export const BRIDGE_BLOCKER = "bridge-managed-policy-gate"
@@ -58,8 +59,8 @@ export interface WorksheetRow {
   readonly binaryPath: string
   readonly launchArgs: ""
   readonly facade: { readonly action: FacadeAction; readonly blockers: ReadonlyArray<string> }
-  readonly runtime: { readonly qualified: false; readonly blockers: ReadonlyArray<string> }
-  readonly t3: { readonly state: "UNAPPLIED"; readonly create: false; readonly actualInstanceId: null }
+  readonly runtime: { readonly qualified: boolean; readonly blockers: ReadonlyArray<string> }
+  readonly t3: { readonly state: "UNAPPLIED"; readonly create: boolean; readonly actualInstanceId: null }
 }
 
 interface Planned extends WorksheetRow {
@@ -128,7 +129,7 @@ export const planPreparation = Effect.fnUntraced(function*(registration: string,
         ...(pi.ok ? [] : [pi.reason]),
         ...(launcher.ok ? [] : [launcher.reason])
       ]
-      const runtime = [...blockers, PILOT_BLOCKER, ...(variant === "claude-bridge" ? [BRIDGE_BLOCKER] : [])]
+      const runtime = [...blockers, ...(variant === "claude-bridge" ? [PILOT_BLOCKER, BRIDGE_BLOCKER] : [])]
       // A Bridge facade would launch a variant whose real sessions are refused; it is never prepared.
       const facadeBlockers = [...blockers, ...(variant === "claude-bridge" ? [BRIDGE_BLOCKER] : [])]
       const { ownership, before } = yield* inspectFacade(file, profile, variant)
@@ -152,8 +153,8 @@ export const planPreparation = Effect.fnUntraced(function*(registration: string,
         binaryPath: file,
         launchArgs: "",
         facade: { action, blockers: action === "collision" ? [ownership.kind === "edited" ? "facade-edited" : "path-not-owned", ...facadeBlockers] : facadeBlockers },
-        runtime: { qualified: false, blockers: runtime },
-        t3: { state: "UNAPPLIED", create: false, actualInstanceId: null },
+        runtime: { qualified: runtime.length === 0, blockers: runtime },
+        t3: { state: "UNAPPLIED", create: runtime.length === 0 && action === "unchanged", actualInstanceId: null },
         before,
         after
       })
@@ -189,7 +190,7 @@ export const planPreparation = Effect.fnUntraced(function*(registration: string,
       unchanged: rows.filter((r) => r.facade.action === "unchanged").length,
       blocked: rows.filter((r) => r.facade.action === "blocked").length,
       collision: rows.filter((r) => r.facade.action === "collision").length,
-      t3Creatable: 0
+      t3Creatable: rows.filter((r) => r.t3.create).length
     },
     worksheet,
     orphans,
@@ -206,8 +207,7 @@ export const presentPreparation = ({ rows: _rows, registered: _registered, ...pr
 
 /**
  * Reducer rows from the actual preparation. A row is ready only when its
- * runtime is qualified and its facade is installed exactly; this slice reports
- * no qualified runtime, so the real preview never requests a native create.
+ * runtime is qualified and its facade is installed exactly.
  */
 export const reviewRows = (preparation: Preparation): ReadonlyArray<ReviewRow> =>
   preparation.worksheet.map((row) => ({
