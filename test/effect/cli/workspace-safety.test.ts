@@ -7,7 +7,7 @@ import { commitChanges } from "../../../src/workspace/files.ts"
 import { validateManifestData } from "../../../src/domain/manifest.ts"
 import { defaultSkillRoots } from "../../../src/workspace/discovery.ts"
 import { fixture } from "../domain/fixture.ts"
-import { main, native } from "../launch/helpers.ts"
+import { main, native, start } from "../launch/helpers.ts"
 
 const cli = (f: ReturnType<typeof fixture>, args: string[]) => {
   const r = Bun.spawnSync([process.execPath, main, ...args], { cwd: f.root, env: { ...process.env, HPROF_HOST: "test-workspace", HPROF_CONFIG: path.join(f.root, "registered.json") }, stdout: "pipe", stderr: "pipe" })
@@ -149,6 +149,38 @@ describe("configuration safety", () => {
     expect(refused.err).toContain("VIEW_DRIFT")
     expect(fs.readFileSync(settings, "utf8")).toBe(changed)
     expect(fs.readFileSync(f.file, "utf8")).toBe(saved)
+  })
+
+  test("alias-only configuration keeps an active OMP generation", async () => {
+    const f = fixture()
+    f.data.version = 2
+    f.data.base = []
+    f.data.profiles.dev.add = []
+    native(f, `
+      if (process.argv.includes("--version")) console.log("19.6.1")
+      else {
+        console.log("OMP fixture ready")
+        await new Response(Bun.stdin.stream()).text()
+      }
+    `, "omp")
+    const applied = value(cli(f, ["apply", f.file, "dev", "omp", "degraded", "--json"]))
+    const overlay = path.join(applied.generation, "hprof-omp.yml")
+    const content = fs.readFileSync(overlay, "utf8")
+    const running = start(["run", f.file, "dev", "omp", "degraded", "--"])
+    try {
+      await running.waitFor("OMP fixture ready")
+      const proposal = path.join(f.root, "aliases.json")
+      const data = structuredClone(f.data)
+      data.profiles.dev.aliases = ["dev-routing"]
+      fs.writeFileSync(proposal, JSON.stringify(data))
+      const report = value(cli(f, ["configure", f.file, "--proposal", proposal, "--json"]))
+      value(cli(f, ["configure", f.file, "--proposal", proposal, "--apply", "--expect", report.previewId, "--json"]))
+      expect(fs.readFileSync(overlay, "utf8")).toBe(content)
+      expect(JSON.parse(fs.readFileSync(f.file, "utf8")).profiles.dev.aliases).toEqual(["dev-routing"])
+    } finally {
+      running.child.stdin.end()
+      await running.finished()
+    }
   })
 
   test("alias collisions and unknown agent modes fail validation", () => {
