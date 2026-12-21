@@ -333,7 +333,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
 })
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
-const COMMIT_VERSION = /^git\.[a-f0-9]{7,40}$/i
+const COMMIT_VERSION = /^git\.[a-f0-9]{7,40}(?:\.dirty)?$/i
 const DIRTY_VERSION = /^\d+\.\d+\.\d+\+\?$/
 const CHANNEL_SUFFIX = /^ \([a-z0-9._-]+ #\d+, [0-9a-f]{7,40}\)$/i
 const STAMP_UPDATE_MECHANISMS = new Set(["self", "app-installer", "electron-updater", "external", "microsoft-store"])

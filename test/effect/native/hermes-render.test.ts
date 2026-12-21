@@ -110,8 +110,11 @@ describe("hprof render hermes", () => {
     const wrapper = path.join(w.root, "hermes-wrapper")
     fs.writeFileSync(wrapper, `#!/bin/sh\nexport 'HERMES_INSTALL_ROOT'='${stampOnly}'\n`)
     expect(runtime(wrapper)).toMatchObject({ path: stampOnly, version: "1.0.4 (stable #1, 3158e07)", source: "install-stamp", qualified: false })
-    fs.writeFileSync(file, JSON.stringify({ ...stamp, source: "commit-build", baseVersion: "unknown", displayVersion: "git.3158e07" }))
-    expect(runtime()).toMatchObject({ version: "git.3158e07", source: "install-stamp", qualified: false })
+    for (const dirty of [false, true]) {
+      const displayVersion = dirty ? "git.3158e07.dirty" : "git.3158e07"
+      fs.writeFileSync(file, JSON.stringify({ ...stamp, source: "commit-build", baseVersion: "unknown", displayVersion, dirty }))
+      expect(runtime()).toMatchObject({ version: displayVersion, source: "install-stamp", qualified: false })
+    }
     fs.writeFileSync(file, JSON.stringify({ ...stamp, source: "nix", dirty: true }))
     expect(runtime()).toMatchObject({ version: "1.0.4", source: "install-stamp", qualified: false })
   })
