@@ -1,7 +1,6 @@
 /**
- * Harness versions are reported, never gated: hprof launches any installed
- * version, past or future, and says at launch when that version is outside
- * the tested set. Version-dependent behaviour picks the newest qualified
+ * Ordinary launches report whether the installed version is outside the
+ * tested set. Adapters can require qualification for specific features. Version-dependent behaviour picks the newest qualified
  * behaviour for unknown and newer versions (`atLeast`).
  */
 
@@ -28,9 +27,12 @@ export const atLeast = (version: string, minimum: string): boolean => {
  * One line for the plan's limitations and the launch's stderr, or null for a tested version.
  * `name` is the harness's product name, e.g. "Claude Code".
  */
-export const untestedVersionNote = (name: string, version: string | null, tested: ReadonlyArray<string>): string | null => {
+export const untestedVersionNote = (
+  name: string, version: string | null, tested: ReadonlyArray<string>,
+  policy = "hprof launches it anyway and its curation is unverified on this version."
+): string | null => {
   const status = versionStatus(version, tested)
   if (status === "tested") return null
   const which = status === "unknown" ? `${name} version could not be read (<executable> --version)` : `${name} ${version} is not a tested version`
-  return `${which} (tested: ${tested.join(", ")}); hprof launches it anyway and its curation is unverified on this version.`
+  return `${which} (tested: ${tested.join(", ")}); ${policy}`
 }

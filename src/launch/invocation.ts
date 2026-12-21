@@ -7,6 +7,7 @@
 import { Result } from "effect"
 import * as path from "node:path"
 import type { AgentId } from "../domain/manifest.ts"
+import { ompWindowsCommandLineIssue } from "../native/omp/context.ts"
 import type { GeneratedFile } from "../views/transactions.ts"
 import { LaunchError, launchError } from "./errors.ts"
 import { checkForwarded, type MergeUse } from "./native-args/check.ts"
@@ -153,7 +154,10 @@ export const nativeInvocation = (
         `the combined ${option} value exceeds ${NATIVE_ARGUMENT_MAX_BYTES} bytes, the limit for one native argument; shorten the forwarded text or the profile prompt`
       ))
     }
-    return Result.succeed({ executable, args: [...merged.curated, ...merged.forwarded], cwd: plan.cwd, extensions: merges, unlisted })
+    const args = [...merged.curated, ...merged.forwarded]
+    const windowsIssue = platform === "win32" && plan.agent === "omp" ? ompWindowsCommandLineIssue(executable, args) : null
+    if (windowsIssue !== null) return Result.fail(launchError("LAUNCH_ARGUMENT_TOO_LARGE", windowsIssue))
+    return Result.succeed({ executable, args, cwd: plan.cwd, extensions: merges, unlisted })
   }
   const paths = platform === "win32" ? path.win32 : path.posix
   const reference = `Operator-selected skill references (not a security boundary or native discovery allowlist): ${

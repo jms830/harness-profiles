@@ -2,15 +2,15 @@
  * Where a launch gets its native contribution. The default derives it from the
  * plan: v2 Pi plans carry composed launch data (native/compose.ts) whose
  * `{generated}` arguments resolve against the applied generation; plans
- * without launch data (v1 plans) keep the v0.1 behaviour. OMP adds its overlay
- * and launch-time qualification (ompContribution). Tests or a
+ * without launch data (v1 plans) keep the v0.1 behaviour. OMP adds
+ * launch-time qualification (ompContribution). Tests or a
  * composition root may provide another contributor.
  */
 import { Context, Effect, Result } from "effect"
 import * as path from "node:path"
 import type { Plan } from "../domain/plan.ts"
 import type { LaunchArg } from "../native/pi/context.ts"
-import { OMP_OVERLAY_FILE, ompOverlay, qualifyOmpGrants } from "../native/omp/context.ts"
+import { qualifyOmpGrants } from "../native/omp/context.ts"
 import { childEnvironment, defaultContribution, type LaunchContribution } from "./invocation.ts"
 
 /**
@@ -58,28 +58,26 @@ export interface LaunchContributorService {
 }
 
 /**
- * OMP (launch time): the per-invocation overlay naming this generation's skills directory, and
- * qualification of the grants by OMP itself (`omp skill list`) in the launch environment. A grant
+ * OMP (launch time): qualification of the grants by OMP itself (`omp skill list`) in the launch environment. A grant
  * OMP would not load, or would resolve to a non-canonical copy, makes the launch not ready.
  */
-export const ompContribution = (plan: Plan, generation: string, base: LaunchContribution, source: Readonly<Record<string, string | undefined>> = process.env) =>
+export const ompContribution = (plan: Plan, base: LaunchContribution, source: Readonly<Record<string, string | undefined>> = process.env) =>
   Effect.gen(function*() {
     if (!base.readiness.ok || !base.replaceBaseArgs) return base
-    const overlay = { relative: OMP_OVERLAY_FILE, content: ompOverlay(path.join(generation, "skills")) }
     const grants = plan.selected.map((skill) => ({ name: skill.name, id: skill.id, path: skill.path }))
     // No grants: the launch passes --no-skills (an empty include list would mean "no filter").
-    if (grants.length === 0) return { ...base, generated: [...base.generated, overlay] }
+    if (grants.length === 0) return base
     const env = childEnvironment(plan, source, base)
     const qualified = yield* qualifyOmpGrants({ executable: base.replaceBaseArgs.executable, prefixArgs: plan.prefixArgs, cwd: plan.cwd, env, grants })
     if (Result.isFailure(qualified)) return { ...base, readiness: { ok: false, code: qualified.failure.code, message: qualified.failure.message } }
-    return { ...base, generated: [...base.generated, overlay] }
+    return base
   })
 
 export const LaunchContributor = Context.Reference<LaunchContributorService>("hprof/launch/LaunchContributor", {
   defaultValue: () => ({
     contribute: (plan, generation) => {
       const base = planContribution(plan, generation)
-      return plan.agent === "omp" && plan.launch !== undefined ? ompContribution(plan, generation, base) : Effect.succeed(base)
+      return plan.agent === "omp" && plan.launch !== undefined ? ompContribution(plan, base) : Effect.succeed(base)
     }
   })
 })
