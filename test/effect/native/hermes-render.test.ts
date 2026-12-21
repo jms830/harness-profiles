@@ -95,16 +95,19 @@ describe("hprof render hermes", () => {
     fs.writeFileSync(path.join(bundle, "SKILL.md"), `---\nname: "${date}"\ndescription: fixture\n---\n`)
     w.manifest.sources.authored.root = w.hermes
     fs.writeFileSync(w.file, JSON.stringify(w.manifest))
-    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${date}]\n  disabled: [${date}]\n  platform_disabled:\n    telegram: [${date}]\n`)
-    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.grants[0]).toMatchObject({ name: date, mountedNow: true, afterApply: "disabled", disabledOnPlatforms: ["telegram"] })
-    expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
+    for (const directive of ["", "%YAML 1.2\n---\n"]) {
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `${directive}skills:\n  external_dirs: [${date}]\n  disabled: [${date}]\n  create_dir: ${date}\n  platform_disabled:\n    telegram: [${date}]\n`)
+      const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.createDir).toBeNull()
+      expect(r.grants[0]).toMatchObject({ name: date, mountedNow: true, afterApply: "disabled", disabledOnPlatforms: ["telegram"] })
+      expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
 
-    const timestamp = `${date}T00:00:00Z`
-    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${timestamp}]\n  disabled: [${timestamp}]\n`)
-    const distinct = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(distinct.grants[0]).toMatchObject({ name: date, mountedNow: false, afterApply: "listed" })
-    expect(distinct.diff.externalDirs.remove).toMatchObject([{ raw: `${date} 00:00:00+00:00`, kind: "missing" }])
+      const timestamp = `${date}T00:00:00Z`
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `${directive}skills:\n  external_dirs: [${timestamp}]\n  disabled: [${timestamp}]\n`)
+      const distinct = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(distinct.grants[0]).toMatchObject({ name: date, mountedNow: false, afterApply: "listed" })
+      expect(distinct.diff.externalDirs.remove).toMatchObject([{ raw: `${date} 00:00:00+00:00`, kind: "missing" }])
+    }
   })
 
   test("an unpadded bare date remains literal in skill names and lists", () => {
@@ -158,23 +161,30 @@ describe("hprof render hermes", () => {
   })
 
   test("explicit YAML 1.2 does not guess which loader resolves a legacy octal", () => {
-    const w = fresh({ granted: ["8"] })
-    const bundle = path.join(w.skills, "8")
-    fs.renameSync(path.join(w.skills, "alpha"), bundle)
-    fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "8"\ndescription: fixture\n---\n')
-    for (const [source, possiblePaths] of [
-      ["010", ["8", "10"]],
-      ["0_10", ["8", "10"]],
-      ["08", ["08", "8"]]
+    const w = fresh({ granted: ["8", "89"] })
+    for (const [folder, name] of [["alpha", "8"], ["beta", "89"]] as const) {
+      const bundle = path.join(w.skills, name)
+      fs.renameSync(path.join(w.skills, folder), bundle)
+      fs.writeFileSync(path.join(bundle, "SKILL.md"), `---\nname: "${name}"\ndescription: fixture\n---\n`)
+    }
+    for (const [source, raw, possiblePaths, name] of [
+      ["010", "010", ["8", "10"], "8"],
+      ["0_10", "0_10", ["8", "10"], "8"],
+      ["08", "08", ["08", "8"], "8"],
+      ["!!int 010", "010", ["8", "10"], "8"],
+      ['!!int "010"', "010", ["8", "10"], "8"],
+      ["+_89", "+_89", ["+_89", "89"], "89"]
     ] as const) {
-      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${source}, 0b10]\n  disabled: [${source}]\n`)
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${source}, 0b10, !!bool off]\n  disabled: [${source}]\n  create_dir: !!bool off\n`)
       const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.createDir).toBeNull()
       expect(r.diff.externalDirs.remove).toEqual([
-        { raw: source, kind: "unresolved", possiblePaths, names: [] },
-        { raw: "2", kind: "missing", names: [] }
+        { raw, kind: "unresolved", possiblePaths, names: [] },
+        { raw: "2", kind: "missing", names: [] },
+        { raw: "False", kind: "missing", names: [] }
       ])
       expect(r.negativeControls[0].finding).toContain("exposure is unknown")
-      expect(r.grants[0]).toMatchObject({ name: "8", afterApply: "unresolved-disabled" })
+      expect(r.grants).toContainEqual(expect.objectContaining({ name, afterApply: "unresolved-disabled" }))
     }
   })
 

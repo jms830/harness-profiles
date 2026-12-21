@@ -56,6 +56,7 @@ class HermesFloat {
 
 const YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
 const YAML_INT_TAG = "tag:yaml.org,2002:int"
+const YAML_TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"
 /** Numeric constructors for the YAML 1.1/1.2 modes of Hermes's pinned ruamel loader. */
 const hermesInteger = (source: string, yaml11: boolean): bigint => {
   const negative = source.startsWith("-")
@@ -95,7 +96,7 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
       tag: YAML_INT_TAG, default: true,
       test: yaml11
         ? /^[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|0[0-7_]*|[1-9][\d_]*(?::[0-5]?\d)*)$/
-        : /^[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|0o[0-7_]+|\d[\d_]*)$/,
+        : /^(?:[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|0o[0-7_]+|\d[\d_]*)|[-+]_+\d[\d_]*)$/,
       resolve: (source) => hermesInteger(source, yaml11)
     }
     const float: ScalarTag = {
@@ -107,9 +108,20 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
     }
     // Explicit tags use the constructors even when the scalar wouldn't
     // select the tag implicitly (for example, !!float " 1 ").
+    const boolean: ScalarTag = {
+      tag: "tag:yaml.org,2002:bool", default: false,
+      resolve: (source) => {
+        if (/^(?:y|yes|on|true)$/i.test(source)) return true
+        if (/^(?:n|no|off|false)$/i.test(source)) return false
+        throw new Error("invalid Hermes boolean")
+      }
+    }
+    const hasTimestamp = tags.some((tag) =>
+      typeof tag === "string" ? tag === "timestamp" : tag.tag === YAML_TIMESTAMP_TAG)
     return [
       ...tags.filter((tag) => typeof tag === "string" || (tag.tag !== YAML_INT_TAG && tag.tag !== YAML_FLOAT_TAG)),
-      integer, float, { ...integer, default: false }, { ...float, default: false }
+      ...(hasTimestamp ? [] : ["timestamp" as const]),
+      integer, float, { ...integer, default: false }, { ...float, default: false }, boolean
     ]
   }
 }
@@ -204,13 +216,16 @@ const parseHermesYaml = (text: string, compareLoaders = false): unknown => {
       const value = nativeYamlValue(node.value, source, node.tag)
       node.value = value
       // With an explicit YAML 1.2 directive Hermes's pure loader follows the
-      // directive, while its C loader can still resolve plain values as 1.1.
+      // directive, while its C loader can still resolve values as 1.1.
       const parent = ancestors.at(-1)
-      if (!compareLoaders || document.directives?.yaml.version !== "1.2" || node.type !== "PLAIN" ||
-          node.tag !== undefined || (parent && "key" in parent && parent.key === node)) return
-      const legacy = parseDocument(source, HERMES_YAML_OPTIONS)
+      if (!compareLoaders || document.directives?.yaml.version !== "1.2" ||
+          (parent && "key" in parent && parent.key === node)) return
+      if (node.tag === undefined && node.type !== "PLAIN") return
+      const legacySource = node.tag === undefined ? source
+        : node.tag === "!" ? `! ${JSON.stringify(source)}` : `!<${node.tag}> ${JSON.stringify(source)}`
+      const legacy = parseDocument(legacySource, HERMES_YAML_OPTIONS)
       if (legacy.errors.length > 0 || !isScalar(legacy.contents)) return
-      const alternate = nativeYamlValue(legacy.contents.value, source, undefined)
+      const alternate = nativeYamlValue(legacy.contents.value, source, node.tag)
       if (!Object.is(alternate, value) && (typeof alternate !== typeof value || hermesScalarText(alternate) !== hermesScalarText(value))) {
         node.value = new HermesLoaderDependent(source, [alternate, value])
       }
