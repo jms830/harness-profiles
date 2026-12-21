@@ -184,7 +184,7 @@ describe("hprof run: scoped OMP session IDs", () => {
         const record = scope && id ? join(scope, id + ".json") : null
         const resumed = record !== null && existsSync(record)
         if (record !== null && !resumed) writeFileSync(record, process.cwd())
-        console.log(JSON.stringify({ cwd: process.cwd(), explicitCwd: take("--cwd"), scope, id, resumed }))
+        console.log(JSON.stringify({ route: args[0], forwarded: args.at(-1), cwd: process.cwd(), explicitCwd: take("--cwd"), scope, id, resumed }))
       }
     `)
     manifest.base = []
@@ -204,8 +204,8 @@ describe("hprof run: scoped OMP session IDs", () => {
 
   test("same-directory sessions reopen after remove, and a different directory starts fresh", () => {
     const w = setup("19.4.2")
-    const first = w.runJson("--session-id", sessionId)
-    expect(first).toMatchObject({ cwd: w.manifest.profiles.dev.cwd, explicitCwd: w.manifest.profiles.dev.cwd, id: sessionId, resumed: false })
+    const first = w.runJson("--session-id", sessionId, "spot")
+    expect(first).toMatchObject({ route: "launch", forwarded: "spot", cwd: w.manifest.profiles.dev.cwd, explicitCwd: w.manifest.profiles.dev.cwd, id: sessionId, resumed: false })
     expect(first.scope).toContain(path.join("native", "omp-sessions"))
     const removed = Bun.spawnSync([process.execPath, main, "remove", w.file, "dev", "omp"], { cwd: w.root, env: w.env, stdout: "pipe", stderr: "pipe" })
     expect(removed.exitCode).toBe(0)

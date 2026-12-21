@@ -196,8 +196,17 @@ export const launchProfile = <E, R>(
     yield* Effect.fromResult(checkExecutable(contribution.replaceBaseArgs?.executable ?? plan.executable, process.platform))
     const session = yield* ompSessionScope(plan, checked)
     const invocationPlan = session === null ? plan : { ...plan, cwd: session.cwd }
+    const base = contribution.replaceBaseArgs
+    const routeIndex = plan.prefixArgs.length
+    // The composed OMP args start with the target's JS entrypoint, if any.
+    // Use the native launch route so a later prompt cannot hoist a subcommand
+    // that would discard the scoped arguments.
+    const namedRoute = session !== null && base && base.args[routeIndex] !== "launch"
+      ? { replaceBaseArgs: { ...base, args: [...base.args.slice(0, routeIndex), "launch", ...base.args.slice(routeIndex)] } }
+      : {}
     const native = session === null ? contribution : {
-      ...contribution, args: [...contribution.args, "--cwd", session.cwd, "--session-dir", session.directory]
+      ...contribution, ...namedRoute,
+      args: [...contribution.args, "--cwd", session.cwd, "--session-dir", session.directory]
     }
     const root = viewLocation(plan)
     // Preflight the merged argv (e.g. a combined prompt over the argument limit) before any mutation.
