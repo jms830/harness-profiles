@@ -197,9 +197,13 @@ const parseHermesYaml = (text: string): unknown => {
       if (source === undefined) return
       // The native C and pure loaders can disagree about legacy octal
       // integers even with an explicit YAML 1.2 directive.
-      if (document.directives?.yaml.version === "1.2" && typeof node.value === "bigint" && /^[-+]?0[0-7]+$/.test(source)) {
-        const octal = BigInt(`0o${source.replace(/^[-+]/, "")}`) * (source.startsWith("-") ? -1n : 1n)
-        if (octal !== node.value) node.value = new HermesAmbiguousOctal(source, [String(octal), String(node.value)])
+      if (document.directives?.yaml.version === "1.2" && typeof node.value === "bigint" && /^[-+]?0[0-9_]+$/.test(source)) {
+        const digits = source.replace(/^[-+]|_/g, "")
+        const legacy = /^[0-7]+$/.test(digits)
+          ? String(BigInt(`0o${digits}`) * (source.startsWith("-") ? -1n : 1n))
+          : source
+        const decimal = String(node.value)
+        if (legacy !== decimal) node.value = new HermesAmbiguousOctal(source, [legacy, decimal])
       }
       if (!(node.value instanceof Date)) return
       // The YAML package also accepts unpadded bare dates that Hermes's

@@ -162,14 +162,20 @@ describe("hprof render hermes", () => {
     const bundle = path.join(w.skills, "8")
     fs.renameSync(path.join(w.skills, "alpha"), bundle)
     fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "8"\ndescription: fixture\n---\n')
-    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "%YAML 1.2\n---\nskills:\n  external_dirs: [010, 0b10]\n  disabled: [010]\n")
-    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.externalDirs.remove).toEqual([
-      { raw: "010", kind: "unresolved", possiblePaths: ["8", "10"], names: [] },
-      { raw: "2", kind: "missing", names: [] }
-    ])
-    expect(r.negativeControls[0].finding).toContain("exposure is unknown")
-    expect(r.grants[0]).toMatchObject({ name: "8", afterApply: "unresolved-disabled" })
+    for (const [source, possiblePaths] of [
+      ["010", ["8", "10"]],
+      ["0_10", ["8", "10"]],
+      ["08", ["08", "8"]]
+    ] as const) {
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${source}, 0b10]\n  disabled: [${source}]\n`)
+      const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.diff.externalDirs.remove).toEqual([
+        { raw: source, kind: "unresolved", possiblePaths, names: [] },
+        { raw: "2", kind: "missing", names: [] }
+      ])
+      expect(r.negativeControls[0].finding).toContain("exposure is unknown")
+      expect(r.grants[0]).toMatchObject({ name: "8", afterApply: "unresolved-disabled" })
+    }
   })
 
   test("bare dot and exponent-like paths are literal rather than NaN", () => {
