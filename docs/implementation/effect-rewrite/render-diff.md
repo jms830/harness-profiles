@@ -75,7 +75,8 @@ temp HOME and `PYTHONDONTWRITEBYTECODE=1`; the install is only read.
   - `hermes-agent` stays listed even when named in `skills.disabled`.
 
 CLI fixtures separately check that the same canonical bundle in `skills.create_dir`
-remains listed, that an environment-dependent `create_dir` reports unknown precedence
+remains listed, that an unresolved `create_dir` (for example an environment reference or a named-user home path)
+reports unknown precedence
 without hiding a known global disable, and that the renderer only reads regular
 `SKILL.md` files that resolve inside their bundle directories.
 

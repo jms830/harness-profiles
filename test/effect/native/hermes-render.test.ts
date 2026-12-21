@@ -353,6 +353,23 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.createDir.shadows).toEqual([])
   })
 
+  test.skipIf(process.platform === "win32")("a canonical local link wins over a different create_dir bundle", () => {
+    const w = withCreateDir()
+    fs.symlinkSync(path.join(w.skills, "alpha"), path.join(w.hermes, "skills", "alpha"), "dir")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
+    expect(r.createDir.shadows).toEqual([])
+  })
+
+  test("named-user create_dir paths report unresolved precedence", () => {
+    const w = withCreateDir()
+    const config = path.join(w.hermes, "config.yaml")
+    fs.writeFileSync(config, "skills:\n  create_dir: ~fixture-user/agent-skills\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "unresolved-create-dir" })
+    expect(r.createDir).toMatchObject({ dir: null, status: "unresolved", count: null })
+  })
+
   test("reports unknown create_dir precedence when the configuration references the environment", () => {
     const w = withCreateDir()
     const manifest = JSON.parse(fs.readFileSync(w.file, "utf8"))

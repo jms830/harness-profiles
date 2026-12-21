@@ -200,7 +200,10 @@ type HermesPathResolution =
 /** Resolve path components in native order, including targets of dangling symlinks. */
 const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string): Effect.fn.Return<HermesPathResolution, never, FileSystem.FileSystem> {
   const fs = yield* FileSystem.FileSystem
-  const absolute = anchorHermesPath(home, expandHome(raw))
+  const expanded = expandHome(raw)
+  // Named-user home expansion would need an account lookup.
+  if (raw.startsWith("~") && expanded === raw) return { status: "unresolved", path: null }
+  const absolute = anchorHermesPath(home, expanded)
   if (absolute === null) return { status: "unresolved", path: null }
   const { root } = path.parse(absolute)
   let directory = root
@@ -493,14 +496,17 @@ export const renderHermes = (input: {
     // `hermes-agent` is never disableable (agent/skill_utils.py:240, 255).
     const essential = skill.name === ESSENTIAL_SKILL
     const platforms = essential ? [] : Object.entries(facts.platformDisabled).filter(([, list]) => list.includes(skill.name)).map(([p]) => p).sort()
-    const conflicts = (copy: DiscoveredSkill) => copy.path !== skill.path && copy.aliases.includes(skill.name)
+    const claims = (copy: DiscoveredSkill) => copy.aliases.includes(skill.name)
+    const localClaims = facts.localSkills.filter(claims)
+    const createClaims = localClaims.length === 0 ? createSkills.filter(claims) : []
+    const differentBundle = (copy: DiscoveredSkill) => copy.path !== skill.path
     const afterApply: GrantEffect = !essential && disabled.has(skill.name)
       ? "disabled"
-      : facts.localSkills.some(conflicts)
+      : localClaims.some(differentBundle)
       ? "shadowed-by-local"
-      : createSkills.some(conflicts)
+      : createClaims.some(differentBundle)
       ? "shadowed-by-create-dir"
-      : facts.createDir?.status === "unresolved"
+      : localClaims.length === 0 && facts.createDir?.status === "unresolved"
       ? "unresolved-create-dir"
       : platforms.length > 0
       ? "disabled-on-platform"
