@@ -34,7 +34,7 @@
 import { Effect, FileSystem, Result } from "effect"
 import * as os from "node:os"
 import * as path from "node:path"
-import { isScalar, parseDocument, stringify as stringifyYaml, visit, type ScalarTag } from "yaml"
+import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, Scalar, stringify as stringifyYaml, visit, type ScalarTag, type YAMLMap, type YAMLSeq } from "yaml"
 import { inside } from "../../domain/paths.ts"
 import {
   type GrantedSkill,
@@ -53,6 +53,7 @@ const HERMES_QUALIFIED_COMMIT = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
 class HermesFloat {
   constructor(readonly value: number) {}
 }
+const YAML_NAN = new HermesFloat(NaN)
 class HermesTimestamp {
   constructor(readonly text: string) {}
 }
@@ -62,14 +63,23 @@ const YAML_INT_TAG = "tag:yaml.org,2002:int"
 const YAML_TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"
 const REJECTED_NUMERIC_TAG = Symbol("rejected Hermes numeric tag")
 
+const asciiDecimalDigits = (source: string): string => source.replace(/[\p{Decimal_Number}]/gu, (digit) => {
+  if (digit >= "0" && digit <= "9") return digit
+  const code = digit.codePointAt(0)!
+  let first = code
+  // Unicode decimal digit sets are consecutive groups of ten.
+  while (/\p{Decimal_Number}/u.test(String.fromCodePoint(first - 1))) first--
+  return String((code - first) % 10)
+})
+
 const decimalInteger = (source: string): bigint => {
-  const value = source.trim()
+  const value = asciiDecimalDigits(source.trim())
   if (!/^[+-]?\d+$/.test(value)) throw new Error("invalid Hermes integer")
   return BigInt(value)
 }
 
 const radixInteger = (source: string, prefix: string): bigint => {
-  const value = source.trim()
+  const value = asciiDecimalDigits(source.trim())
   const digits = value.replace(/^[+-]/, "")
   const prefixed = digits.slice(0, 2).toLowerCase() === prefix ? digits : prefix + digits
   const magnitude = BigInt(prefixed)
@@ -86,7 +96,7 @@ const hermesInteger = (source: string, yaml11: boolean): bigint => {
     magnitude = radixInteger(value.slice(2), value.slice(0, 2))
   } else if (yaml11 && value.startsWith("0")) {
     // A leading zero selects octal before the sexagesimal branch.
-    magnitude = BigInt(`0o${value.trimEnd()}`)
+    magnitude = radixInteger(value, "0o")
   } else if (yaml11 && value.includes(":")) {
     magnitude = value.split(":").reduce((total, part) => total * 60n + decimalInteger(part), 0n)
   } else {
@@ -96,7 +106,7 @@ const hermesInteger = (source: string, yaml11: boolean): bigint => {
 }
 
 const decimalFloat = (source: string): number => {
-  const value = source.trim()
+  const value = asciiDecimalDigits(source.trim())
   if (/^[-+]?nan$/.test(value)) return NaN
   if (/^[-+]?inf(?:inity)?$/.test(value)) return value.startsWith("-") ? -Infinity : Infinity
   if (!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/.test(value)) throw new Error("invalid Hermes float")
@@ -107,7 +117,7 @@ const hermesFloat = (source: string, yaml11: boolean): HermesFloat => {
   const cleaned = source.replaceAll("_", "").toLowerCase()
   const sign = cleaned.startsWith("-") ? -1 : 1
   const value = cleaned.replace(/^[+-]/, "")
-  if (value === ".nan") return new HermesFloat(NaN)
+  if (value === ".nan") return YAML_NAN
   if (value === ".inf") return new HermesFloat(sign * Infinity)
   if (yaml11 && value.includes(":")) {
     let total = 0
@@ -135,15 +145,12 @@ const numericTag = (tag: ScalarTag): ScalarTag => ({
 
 const yamlKeyValue = (value: unknown): unknown => {
   if (typeof value === "boolean") return value ? 1n : 0n
-  if (value instanceof HermesFloat) return Number.isInteger(value.value) ? BigInt(value.value) : value.value
+  if (value instanceof HermesFloat && !Number.isNaN(value.value)) return Number.isInteger(value.value) ? BigInt(value.value) : value.value
   return value
 }
 
 const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
-  version: "1.1", logLevel: "silent", merge: true,
-  // In Python a boolean or integral float can collide with an integer key.
-  uniqueKeys: (a, b) => a === b || (isScalar(a) && isScalar(b) &&
-    a.value !== REJECTED_NUMERIC_TAG && yamlKeyValue(a.value) === yamlKeyValue(b.value)),
+  version: "1.1", logLevel: "silent", merge: true, uniqueKeys: false,
   customTags: (tags) => {
     const yaml11 = tags.some((tag) => typeof tag !== "string" && tag.tag === YAML_INT_TAG && tag.format === "TIME")
     const integer = numericTag({
@@ -251,22 +258,94 @@ class HermesLoaderDependent {
   constructor(readonly source: string, readonly values: ReadonlyArray<unknown>) {}
 }
 
+const isMergeKey = (node: unknown): boolean =>
+  isScalar(node) && node.source === "<<" && typeof node.value === "symbol"
+
+const yamlConstructorFailure = (document: ReturnType<typeof parseDocument>): "duplicate" | "rejected" | null => {
+  const pending: Array<YAMLMap | YAMLSeq> = []
+  const seen = new Set<YAMLMap | YAMLSeq>()
+  const resolve = (node: unknown): unknown => isAlias(node) ? node.resolve(document) : node
+  let rejected = false
+  const construct = (node: unknown): unknown => {
+    const value = resolve(node)
+    if (isScalar(value)) {
+      if (value.value === REJECTED_NUMERIC_TAG) rejected = true
+      return value
+    }
+    // SafeLoader constructs ordinary nested collections after their parent.
+    if ((isMap(value) || isSeq(value)) && !seen.has(value)) {
+      seen.add(value)
+      pending.push(value)
+    }
+  }
+  const flatten = (map: YAMLMap, ancestors = new Set<YAMLMap>()): { merged: YAMLMap["items"]; own: YAMLMap["items"]; duplicate: boolean } => {
+    if (ancestors.has(map)) throw new Error("recursive Hermes YAML merge")
+    ancestors.add(map)
+    const merged: YAMLMap["items"] = []
+    const own: YAMLMap["items"] = []
+    for (const pair of map.items) {
+      if (!isMergeKey(pair.key)) {
+        own.push(pair)
+        continue
+      }
+      if (merged.length > 0) return { merged, own, duplicate: true }
+      const source = resolve(pair.value)
+      const maps = isSeq(source) ? [...source.items].reverse().map(resolve) : [source]
+      for (const child of maps) {
+        if (!isMap(child)) throw new Error("invalid Hermes YAML merge")
+        const result = flatten(child, ancestors)
+        if (result.duplicate) return { merged, own, duplicate: true }
+        merged.push(...result.merged, ...result.own)
+      }
+    }
+    ancestors.delete(map)
+    return { merged, own, duplicate: false }
+  }
+
+  construct(document.contents)
+  if (rejected) return "rejected"
+  for (const collection of pending) {
+    if (isSeq(collection)) {
+      for (const item of collection.items) {
+        construct(item)
+        if (rejected) return "rejected"
+      }
+      continue
+    }
+    const { merged, own, duplicate } = flatten(collection)
+    if (duplicate) return "duplicate"
+    const keys = new Set<unknown>()
+    const timestamps = new Set<string>()
+    for (const pair of [...merged, ...own]) {
+      const key = construct(pair.key)
+      construct(pair.value)
+      if (rejected) return "rejected"
+      // ruamel allows key replacement in maps with a nonempty merge.
+      if (merged.length > 0 || !isScalar(key)) continue
+      if (key.value instanceof HermesTimestamp) {
+        if (timestamps.has(key.value.text)) return "duplicate"
+        timestamps.add(key.value.text)
+      } else {
+        const value = yamlKeyValue(key.value)
+        if (keys.has(value)) return "duplicate"
+        keys.add(value)
+      }
+    }
+  }
+  return null
+}
+
 const yamlLoaderFacts = (document: ReturnType<typeof parseDocument>) => {
   const scalars = new Map<number, unknown>()
-  let rejectedNumeric = false
   visit(document, {
     Scalar(_, node) {
       if (node.range) scalars.set(node.range[0], node.value)
-      if (node.value === REJECTED_NUMERIC_TAG) rejectedNumeric = true
     }
   })
   const tagWarning = document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")
-  return {
-    scalars,
-    valid: !rejectedNumeric && !tagWarning && document.errors.length === 0,
-    duplicateOnly: !rejectedNumeric && !tagWarning && document.errors.length > 0 &&
-      document.errors.every((error) => error.code === "DUPLICATE_KEY")
-  }
+  if (tagWarning || document.errors.length > 0) return { scalars, valid: false, duplicateOnly: false }
+  const failure = yamlConstructorFailure(document)
+  return { scalars, valid: failure === null, duplicateOnly: failure === "duplicate" }
 }
 
 const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown; configMayRecover: boolean } => {
@@ -285,20 +364,41 @@ const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown
   // A native duplicate-key exception takes the C-to-pure YAML error fallback.
   if (legacyFacts.duplicateOnly) return { value: pure.toJS(), configMayRecover: false }
   const selected = pureFacts.valid ? pure : legacy
+  // Validate aliases against the original document before replacing scalar uses.
+  const onDisk = selected.toJS()
+  let changed = false
+  const loaderDependent = (node: Scalar): HermesLoaderDependent | undefined => {
+    if (!node.range || node.source === undefined) return
+    const [offset] = node.range
+    if (!pureFacts.scalars.has(offset) || !legacyFacts.scalars.has(offset)) return
+    const value = pureFacts.scalars.get(offset)
+    const alternate = legacyFacts.scalars.get(offset)
+    if (!Object.is(alternate, value) && (typeof alternate !== typeof value || hermesScalarText(alternate) !== hermesScalarText(value))) {
+      return new HermesLoaderDependent(node.source, [alternate, value])
+    }
+  }
   visit(selected, {
     Scalar(_, node, ancestors) {
       const parent = ancestors.at(-1)
-      if (!node.range || node.source === undefined || (parent && "key" in parent && parent.key === node)) return
-      const [offset] = node.range
-      if (!pureFacts.scalars.has(offset) || !legacyFacts.scalars.has(offset)) return
-      const value = pureFacts.scalars.get(offset)
-      const alternate = legacyFacts.scalars.get(offset)
-      if (!Object.is(alternate, value) && (typeof alternate !== typeof value || hermesScalarText(alternate) !== hermesScalarText(value))) {
-        node.value = new HermesLoaderDependent(node.source, [alternate, value])
+      if (isPair(parent) && parent.key === node) return
+      const dependent = loaderDependent(node)
+      if (dependent) {
+        node.value = dependent
+        changed = true
       }
+    },
+    Alias(_, node, ancestors) {
+      const parent = ancestors.at(-1)
+      if (isPair(parent) && parent.key === node) return
+      const anchor = node.resolve(selected)
+      if (!isScalar(anchor) || anchor.value instanceof HermesLoaderDependent) return
+      const dependent = loaderDependent(anchor)
+      if (!dependent) return
+      changed = true
+      return new Scalar(dependent)
     }
   })
-  return { value: selected.toJS(), configMayRecover: !pureFacts.valid || !legacyFacts.valid }
+  return { value: changed ? selected.toJS() : onDisk, configMayRecover: !pureFacts.valid || !legacyFacts.valid }
 }
 
 const FOLDER_ALIASES_ONLY = Symbol("folder aliases only")
@@ -575,11 +675,10 @@ const hermesScalarText = (entry: unknown): string | undefined => {
   if (typeof entry === "boolean") return entry ? "True" : "False"
   if (entry === null) return "None"
 }
+const loaderText = (value: unknown, list: boolean): string | undefined =>
+  (list ? hermesScalarText(value) : typeof value === "string" ? value : undefined)?.trim() || undefined
 const possibleValues = (entry: HermesLoaderDependent, list: boolean): ReadonlyArray<string> =>
-  Array.from(new Set(entry.values.flatMap((value) => {
-    const text = list ? hermesScalarText(value) : typeof value === "string" ? value : undefined
-    return text?.trim() ? [text.trim()] : []
-  })))
+  Array.from(new Set(entry.values.flatMap((value) => loaderText(value, list) ?? [])))
 const configList = (value: unknown): ReadonlyArray<unknown> => {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) return [value]
@@ -632,25 +731,36 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
 
   const externalDirs: Array<ExternalDirFact> = []
   for (const entry of configList(skillsCfg.external_dirs)) {
+    let raw: string
+    let resolution: HermesPathResolution
     if (entry instanceof HermesLoaderDependent) {
-      const possiblePaths = possibleValues(entry, Array.isArray(skillsCfg.external_dirs))
+      const isList = Array.isArray(skillsCfg.external_dirs)
+      const possiblePaths = possibleValues(entry, isList)
       const candidates = yield* Effect.forEach(possiblePaths, (candidate) =>
         hasPathVariable(candidate) ? Effect.succeed(null) : resolveHermesPath(home, candidate))
       const possibleMounts = candidates.flatMap((candidate) => candidate?.status === "resolved" ? [candidate.path] : [])
-      externalDirs.push({ raw: entry.source, resolved: null, kind: "unresolved", possiblePaths, possibleMounts, names: [] })
-      continue
+      const first = candidates[0]
+      if (first?.status !== "resolved" || possibleMounts.length !== candidates.length ||
+          possibleMounts.some((mount) => mount !== first.path) ||
+          !entry.values.every((value) => loaderText(value, isList) !== undefined)) {
+        externalDirs.push({ raw: entry.source, resolved: null, kind: "unresolved", possiblePaths, possibleMounts, names: [] })
+        continue
+      }
+      raw = entry.source
+      resolution = first
+    } else {
+      if (typeof entry !== "string") {
+        externalDirs.push({ raw: "<non-string>", resolved: null, kind: "not-a-string", names: [] })
+        continue
+      }
+      raw = entry.trim()
+      if (!raw) continue
+      if (hasPathVariable(raw)) {
+        externalDirs.push({ raw, resolved: null, kind: "env-reference", names: [] })
+        continue
+      }
+      resolution = yield* resolveHermesPath(home, raw)
     }
-    if (typeof entry !== "string") {
-      externalDirs.push({ raw: "<non-string>", resolved: null, kind: "not-a-string", names: [] })
-      continue
-    }
-    const raw = entry.trim()
-    if (!raw) continue
-    if (hasPathVariable(raw)) {
-      externalDirs.push({ raw, resolved: null, kind: "env-reference", names: [] })
-      continue
-    }
-    const resolution = yield* resolveHermesPath(home, raw)
     const resolved = resolution.status === "resolved" ? resolution.path : null
     if (resolved === null || !(yield* isDir(fs, resolved))) {
       externalDirs.push({ raw, resolved, kind: resolution.status === "unresolved" ? "unresolved" : "missing", names: [] })

@@ -165,9 +165,9 @@ describe("hprof render hermes", () => {
   test("explicit YAML 1.1 floats handle spaces and sexagesimal integers", () => {
     const w = fresh()
     const config = path.join(w.hermes, "config.yaml")
-    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", !!float "1:20e-1", !!float ".iNf", !!int " 010 ", 0_, !!int "0x FF", !!int "0o 17", !!int "0b 10"]\n')
+    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", !!float "1:20e-1", !!float ".iNf", !!int " 010 ", 0_, !!int "0x FF", !!int "0o 17", !!int "0b 10", !!int "0x ٢"]\n')
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "62.0", "inf", "10", "0", "255", "15", "2"])
+    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "62.0", "inf", "10", "0", "255", "15", "2", "2"])
     fs.writeFileSync(config, 'skills:\n  external_dirs: [!!int "0:10"]\n')
     expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
   })
@@ -261,12 +261,46 @@ describe("hprof render hermes", () => {
       expect(r.diff.changed).toBeNull()
       expect(hprof(...args, "--diff").stdout).toContain("semantic): unresolved")
     }
-    fs.writeFileSync(config, `%YAML 1.2\n---\n8: first\n010: second\n${mount}`)
-    const fallback = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(fallback.diff.changed).toBe(false)
-    expect(fallback.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
-    fs.writeFileSync(config, `%YAML 1.2\n---\n1: first\ntrue: second\n${mount}`)
-    expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
+    for (const mapping of ["8: first\n010: second", '8: first\n010: second\nlater: !!int "08"']) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\n${mapping}\n${mount}`)
+      const fallback = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(fallback.diff.changed).toBe(false)
+      expect(fallback.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
+    }
+    for (const mapping of ["1: first\ntrue: second", ".nan: first\n.NaN: second", "2026-12-21: first\n2026-12-21: second"]) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\n${mapping}\n${mount}`)
+      expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
+    }
+  })
+
+  test("anchored mapping keys preserve loader disagreement in mount and disable values", () => {
+    const w = fresh({ granted: ["8"] })
+    const bundle = path.join(w.skills, "8")
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "8"\ndescription: fixture\n---\n')
+    const canonical = fs.realpathSync(bundle)
+    fs.symlinkSync(canonical, path.join(w.hermes, "8"), "junction")
+    const config = path.join(w.hermes, "config.yaml")
+    const args = ["render", w.file, "dev", "hermes", "--target", w.hermes, "--json"]
+    for (const [beforeSkills, values] of [
+      ["&mount 010: example\n", "  external_dirs: [*mount]\n  disabled: [*mount]\n"],
+      ["defaults: &defaults {other: example}\n", "  <<: *defaults\n  8: first\n  010: second\n  external_dirs: [010]\n  disabled: [010]\n"]
+    ]) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\n${beforeSkills}skills:\n${values}`)
+      const unresolved = json(hprof(...args))
+      expect(unresolved.grants[0]).toMatchObject({ mountedNow: null, afterApply: "unresolved-disabled" })
+      expect(unresolved.diff.externalDirs.remove).toEqual([{ raw: "010", kind: "unresolved", possiblePaths: ["8", "10"], names: [] }])
+    }
+
+    fs.symlinkSync(canonical, path.join(w.hermes, "10"), "junction")
+    const converged = json(hprof(...args))
+    expect(converged.grants[0]).toMatchObject({ mountedNow: true, afterApply: "unresolved-disabled" })
+    expect(converged.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [canonical] }, changed: false })
+
+    fs.writeFileSync(config, "defaults: &defaults {external_dirs: ['8']}\nskills:\n  <<: *defaults\n  1: first\n  true: second\n")
+    const merged = json(hprof(...args))
+    expect(merged.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
+    expect(merged.diff.changed).toBe(false)
   })
 
   test("loader-dependent binary-like paths and booleans are unresolved in YAML 1.2", () => {
