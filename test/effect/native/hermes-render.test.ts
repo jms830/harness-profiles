@@ -177,6 +177,7 @@ const withCreateDir = () => {
   const config = parseYaml(fs.readFileSync(configFile, "utf8"))
   config.skills.create_dir = "agent-skills"
   config.skills.disabled = ["delta", "hermes-agent"]
+  config.skills.platform_disabled.telegram.push("hermes-agent")
   fs.writeFileSync(configFile, stringifyYaml(config))
   return w
 }
@@ -202,11 +203,14 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
     expect(r.createDir).toMatchObject({ status: "scanned", count: 0 })
   })
-  test("a same-named skill in create_dir outranks an external grant; hermes-agent is never disableable", () => {
+  test("create_dir takes precedence and the Hermes manual stays listed with load restrictions", () => {
     const w = withCreateDir()
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants.map((g: any) => [g.id, g.afterApply])).toEqual([["alpha", "shadowed-by-create-dir"], ["hermes-agent", "listed"]])
     expect(r.grants[0].detail).toMatch(/in skills\.create_dir conflicts with this grant/)
+    expect(r.grants[1].disabledOnPlatforms).toEqual(["telegram"])
+    expect(r.grants[1].detail).toContain("skills.disabled prevents skill_view")
+    expect(r.grants[1].detail).toContain("hermes-agent on telegram")
     expect(r.createDir).toEqual({ raw: "agent-skills", dir: path.join(w.hermes, "agent-skills"), status: "scanned", count: 1, shadows: ["alpha"] })
     // create_dir is modelled, so it is not listed as an unknown skills key and its path is not echoed there.
     expect(r.omitted.skillsKeys.map((k: any) => k.key)).toEqual(["hub_token", "inline_shell"])
@@ -228,9 +232,17 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const scan = path.join(w.hermes, "agent-skills")
     const renamed = path.join(scan, "renamed")
     fs.renameSync(path.join(scan, "alpha"), renamed)
-    fs.writeFileSync(path.join(renamed, "SKILL.md"), "---\nname: alpha\ndescription: [\n---\n")
+    fs.writeFileSync(path.join(renamed, "SKILL.md"), "---\nname: earlier\ndescription: [\n  name: alpha\n---\n")
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
+  test("a null name does not claim the folder alias in the catalog", () => {
+    const w = withCreateDir()
+    fs.writeFileSync(path.join(w.hermes, "agent-skills", "alpha", "SKILL.md"), "---\nname: null\n---\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
+    expect(r.createDir).toMatchObject({ count: 0, shadows: [] })
   })
 
   test.skipIf(process.platform === "win32")("local precedence follows the logical skills link", () => {

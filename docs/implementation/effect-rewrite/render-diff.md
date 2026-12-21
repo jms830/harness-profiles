@@ -34,7 +34,7 @@ there is no `skills.create_dir` and no project/cwd skill scan no longer hold.
 | Precedence, lowest tier wins: trusted project > local `skills/` > `skills.create_dir` > `skills.external_dirs`; two different skills with one name inside a tier are ambiguous (neither loads by that name), not first-wins | `agent/skill_utils.py:363-385, 413-424, 434-469` |
 | `skills.create_dir`: where agent-written skills go; need not exist; a value equal to the local skills dir counts as unset | `agent/skill_utils.py:331-348` |
 | Project tier: `<git root>/.hermes/skills` and `.agents/skills`, only for a cwd in a root listed in `skills.trusted_project_dirs` (session-dependent) | `agent/skill_utils.py:472-561` |
-| `skills.disabled` ∪ `skills.platform_disabled.<current platform>` hide by name; `hermes-agent` is never disableable; list-valued keys given as a JSON-array string are parsed | `agent/skill_utils.py:238-279`, `tools/skills_tool.py:392-461` |
+| `skills.disabled` ∪ `skills.platform_disabled.<current platform>` hide by name; `hermes-agent` remains listed, but `skill_view` can refuse to open it under the same disable settings; list-valued keys given as a JSON-array string are parsed | `agent/skill_utils.py:238-279`, `tools/skills_tool.py:392-461, 849-862` |
 | Curator scans local `skills/` and skips external mounts | `tools/skill_usage.py:219-241, 294-301` |
 | `hermes --version` is **not** read-only: it runs a synchronous update check (git, network) that writes under HERMES_HOME | `hermes_cli/_startup_fast.py:231-287`, `hermes_cli/source_check.py:623-700` |
 

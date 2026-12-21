@@ -19,7 +19,8 @@
  *   (agent/skill_utils.py:331-348) and the tier is scanned only when it is a directory.
  * - `skills.disabled` and `skills.platform_disabled.<platform>` hide by name; the platform list
  *   applies only to the running platform (HERMES_PLATFORM / session platform), and `hermes-agent`
- *   is never disableable (agent/skill_utils.py:238-255, tools/skills_tool.py:392-461).
+ *   remains listed even when the disable settings prevent opening it with skill_view
+ *   (agent/skill_utils.py:238-255, tools/skills_tool.py:392-461, 849-862).
  *   `.hub`/`.archive` and other metadata dirs are excluded (agent/skill_utils.py:28-36).
  * - Curator scans the profile's local skills and does not scan external mounts
  *   (tools/skill_usage.py:219-241, 294-301).
@@ -33,7 +34,7 @@
 import { Effect, FileSystem, Result } from "effect"
 import * as os from "node:os"
 import * as path from "node:path"
-import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml"
+import { parseDocument, stringify as stringifyYaml } from "yaml"
 import { inside } from "../../domain/paths.ts"
 import {
   type GrantedSkill,
@@ -102,8 +103,8 @@ export interface HermesTargetFacts {
   readonly sensitiveFiles: ReadonlyArray<string>
 }
 
-/** Tolerant native name: frontmatter `name` when it is a string, else the folder name (agent/skill_utils.py:71-91, tools/skills_tool.py:435). */
-const nativeName = (body: string, folder: string): string => {
+/** Hermes defaults an absent name to the folder and skips invalid catalog names. */
+const nativeName = (body: string, folder: string): string | null => {
   const text = body.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
   if (!text.startsWith("---")) return folder
   const rest = text.slice(3)
@@ -111,10 +112,12 @@ const nativeName = (body: string, folder: string): string => {
   if (!closing) return folder
   const yaml = rest.slice(0, closing.index)
   try {
-    const front = parseYaml(yaml, { logLevel: "silent", merge: true })
-    return front && typeof front === "object" && typeof (front as Record<string, unknown>).name === "string"
-      ? String((front as Record<string, unknown>).name)
-      : folder
+    const document = parseDocument(yaml, { logLevel: "silent", merge: true })
+    if (document.errors.length > 0) throw new Error("invalid skill frontmatter")
+    const front: unknown = document.toJS()
+    if (front === null || typeof front !== "object" || !Object.hasOwn(front, "name")) return folder
+    const name = (front as Record<string, unknown>).name
+    return typeof name === "string" ? name : null
   } catch {
     // Hermes uses the final key:value occurrence if its YAML parser fails.
     let name = folder
@@ -156,10 +159,12 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
       if (body !== null) {
         const folder = path.basename(dir)
         const name = nativeName(body, folder)
-        const relative = path.relative(root, dir).split(path.sep).join("/") || "."
-        const earlier = found.get(real)
-        const aliases = [...new Set([...(earlier?.aliases ?? []), name, folder, relative])]
-        found.set(real, { name: earlier?.name ?? name, path: real, aliases })
+        if (name !== null) {
+          const relative = path.relative(root, dir).split(path.sep).join("/") || "."
+          const earlier = found.get(real)
+          const aliases = [...new Set([...(earlier?.aliases ?? []), name, folder, relative])]
+          found.set(real, { name: earlier?.name ?? name, path: real, aliases })
+        }
       }
     }
     const chain = [...ancestors, real]
@@ -493,14 +498,16 @@ export const renderHermes = (input: {
   const createSkills = facts.createDir?.skills ?? []
   const disabled = new Set(facts.disabled)
   const grants = [...granted].sort((a, b) => a.id.localeCompare(b.id)).map((skill) => {
-    // `hermes-agent` is never disableable (agent/skill_utils.py:240, 255).
+    // Hermes's catalog exempts its operating manual. skill_view checks the
+    // configured disable lists separately when opening the skill.
     const essential = skill.name === ESSENTIAL_SKILL
-    const platforms = essential ? [] : Object.entries(facts.platformDisabled).filter(([, list]) => list.includes(skill.name)).map(([p]) => p).sort()
+    const globallyDisabled = disabled.has(skill.name)
+    const platforms = Object.entries(facts.platformDisabled).filter(([, list]) => list.includes(skill.name)).map(([p]) => p).sort()
     const claims = (copy: DiscoveredSkill) => copy.aliases.includes(skill.name)
     const localClaims = facts.localSkills.filter(claims)
     const createClaims = localClaims.length === 0 ? createSkills.filter(claims) : []
     const differentBundle = (copy: DiscoveredSkill) => copy.path !== skill.path
-    const afterApply: GrantEffect = !essential && disabled.has(skill.name)
+    const afterApply: GrantEffect = !essential && globallyDisabled
       ? "disabled"
       : localClaims.some(differentBundle)
       ? "shadowed-by-local"
@@ -508,7 +515,7 @@ export const renderHermes = (input: {
       ? "shadowed-by-create-dir"
       : localClaims.length === 0 && facts.createDir?.status === "unresolved"
       ? "unresolved-create-dir"
-      : platforms.length > 0
+      : !essential && platforms.length > 0
       ? "disabled-on-platform"
       : "listed"
     const effectDetail = afterApply === "shadowed-by-local"
@@ -520,10 +527,15 @@ export const renderHermes = (input: {
       : afterApply === "disabled"
       ? `skills.disabled hides ${skill.name}`
       : undefined
-    const platformDetail = platforms.length > 0
-      ? `skills.platform_disabled hides ${skill.name} on ${platforms.join(", ")} (only when Hermes runs on that platform)`
+    const loadDetail = essential && globallyDisabled
+      ? `skills.disabled prevents skill_view from opening ${skill.name} even when the catalog lists it`
       : undefined
-    const detail = [effectDetail, platformDetail].filter(Boolean).join(". ")
+    const platformDetail = platforms.length > 0
+      ? essential
+        ? `skills.platform_disabled prevents skill_view from opening ${skill.name} on ${platforms.join(", ")}`
+        : `skills.platform_disabled hides ${skill.name} on ${platforms.join(", ")} (only when Hermes runs on that platform)`
+      : undefined
+    const detail = [effectDetail, loadDetail, platformDetail].filter(Boolean).join(". ")
     return {
       id: skill.id, name: skill.name, path: skill.path, mountedNow: current.has(skill.path), afterApply,
       ...(platforms.length > 0 ? { disabledOnPlatforms: platforms } : {}),
