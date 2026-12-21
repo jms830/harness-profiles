@@ -47,8 +47,9 @@ What the render produces:
   `disabled-on-platform`.
 - **Diff:** add, remove and keep for each `external_dirs` entry, classified as single-skill,
   store, missing, unresolved, env-reference or local. Incomplete scans report unknown exposure
-  and retain any skill names that could be read. A loader-dependent legacy octal in a YAML 1.2
-  document is reported as unresolved with both possible paths.
+  and retain any skill names that could be read. A loader-dependent scalar in a YAML 1.2 document
+  is reported as unresolved with its possible paths. The current mount status is unknown when
+  a loader-dependent path could point to the grant.
 - **Negative controls:** a current or proposed whole-store mount is reported as an A1 violation.
   Environment references are reported as unknown exposure.
 - **Not strict, with reasons:** local, bundled, hub and agent skills always load, and `disabled` is

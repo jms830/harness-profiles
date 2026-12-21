@@ -34,7 +34,7 @@
 import { Effect, FileSystem, Result } from "effect"
 import * as os from "node:os"
 import * as path from "node:path"
-import { parseDocument, stringify as stringifyYaml, visit, type ScalarTag } from "yaml"
+import { isScalar, parseDocument, stringify as stringifyYaml, visit, type ScalarTag } from "yaml"
 import { inside } from "../../domain/paths.ts"
 import {
   type GrantedSkill,
@@ -136,6 +136,7 @@ export interface ExternalDirFact {
   readonly kind: ExternalDirKind
   readonly incomplete?: boolean
   readonly possiblePaths?: ReadonlyArray<string>
+  readonly possibleMounts?: ReadonlyArray<string>
   /** Skill names found (single-skill: one; store: all found, bounded). */
   readonly names: ReadonlyArray<string>
 }
@@ -180,36 +181,39 @@ class HermesTimestamp {
   constructor(readonly source: string) {}
 }
 
-class HermesAmbiguousOctal {
-  constructor(readonly source: string, readonly possibleValues: ReadonlyArray<string>) {}
+class HermesLoaderDependent {
+  constructor(readonly source: string, readonly values: ReadonlyArray<unknown>) {}
 }
 
-const parseHermesYaml = (text: string): unknown => {
+const nativeYamlValue = (value: unknown, source: string, tag: string | undefined): unknown => {
+  if (!(value instanceof Date)) return value
+  // Hermes's implicit timestamp resolver leaves unpadded bare dates as text.
+  const unpaddedDate = tag === undefined && source.length < 10 && /^\d{4}-\d{1,2}-\d{1,2}$/.test(source)
+  return unpaddedDate ? source : new HermesTimestamp(source)
+}
+
+const parseHermesYaml = (text: string, compareLoaders = false): unknown => {
   const document = parseDocument(text, HERMES_YAML_OPTIONS)
   if (document.errors.length > 0 || document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")) {
     throw new Error("invalid Hermes YAML")
   }
-  // The YAML parser maps dates and datetimes to the same JavaScript type.
-  // Keep the timestamp spelling so profile lists can use Python's conversion.
   visit(document, {
-    Scalar(_, node) {
+    Scalar(_, node, ancestors) {
       const source = node.source
       if (source === undefined) return
-      // The native C and pure loaders can disagree about legacy octal
-      // integers even with an explicit YAML 1.2 directive.
-      if (document.directives?.yaml.version === "1.2" && typeof node.value === "bigint" && /^[-+]?0[0-9_]+$/.test(source)) {
-        const digits = source.replace(/^[-+]|_/g, "")
-        const legacy = /^[0-7]+$/.test(digits)
-          ? String(BigInt(`0o${digits}`) * (source.startsWith("-") ? -1n : 1n))
-          : source
-        const decimal = String(node.value)
-        if (legacy !== decimal) node.value = new HermesAmbiguousOctal(source, [legacy, decimal])
+      const value = nativeYamlValue(node.value, source, node.tag)
+      node.value = value
+      // With an explicit YAML 1.2 directive Hermes's pure loader follows the
+      // directive, while its C loader can still resolve plain values as 1.1.
+      const parent = ancestors.at(-1)
+      if (!compareLoaders || document.directives?.yaml.version !== "1.2" || node.type !== "PLAIN" ||
+          node.tag !== undefined || (parent && "key" in parent && parent.key === node)) return
+      const legacy = parseDocument(source, HERMES_YAML_OPTIONS)
+      if (legacy.errors.length > 0 || !isScalar(legacy.contents)) return
+      const alternate = nativeYamlValue(legacy.contents.value, source, undefined)
+      if (!Object.is(alternate, value) && (typeof alternate !== typeof value || hermesScalarText(alternate) !== hermesScalarText(value))) {
+        node.value = new HermesLoaderDependent(source, [alternate, value])
       }
-      if (!(node.value instanceof Date)) return
-      // The YAML package also accepts unpadded bare dates that Hermes's
-      // implicit timestamp resolver leaves as text.
-      const unpaddedDate = node.tag === undefined && source.length < 10 && /^\d{4}-\d{1,2}-\d{1,2}$/.test(source)
-      node.value = unpaddedDate ? source : new HermesTimestamp(source)
     }
   })
   return document.toJS()
@@ -465,21 +469,34 @@ const hermesFloatText = (value: number): string => {
   return Number.isInteger(value) ? `${value}.0` : String(value)
 }
 
+const hermesScalarText = (entry: unknown): string | undefined => {
+  if (typeof entry === "string") return entry
+  if (entry instanceof HermesTimestamp) return hermesTimestampText(entry.source)
+  if (entry instanceof HermesFloat) return hermesFloatText(entry.value)
+  if (typeof entry === "bigint") return String(entry)
+  if (typeof entry === "boolean") return entry ? "True" : "False"
+  if (entry === null) return "None"
+}
+const possibleValues = (entry: HermesLoaderDependent, list: boolean): ReadonlyArray<string> =>
+  Array.from(new Set(entry.values.flatMap((value) => {
+    const text = list ? hermesScalarText(value) : typeof value === "string" ? value : undefined
+    return text?.trim() ? [text.trim()] : []
+  })))
 const configList = (value: unknown): ReadonlyArray<unknown> => {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) return [value]
   return value.map((entry) => {
-    if (entry instanceof HermesTimestamp) return hermesTimestampText(entry.source)
-    if (entry instanceof HermesFloat) return hermesFloatText(entry.value)
-    if (typeof entry === "bigint") return String(entry)
-    if (typeof entry === "boolean") return entry ? "True" : "False"
-    if (entry === null) return "None"
-    return entry
+    if (entry instanceof HermesLoaderDependent) {
+      const alternatives = entry.values.map(hermesScalarText)
+      if (alternatives[0] !== undefined && alternatives.every((candidate) => candidate === alternatives[0])) return alternatives[0]
+      return entry
+    }
+    return hermesScalarText(entry) ?? entry
   })
 }
 const names = (value: unknown): Array<string> => configList(value).filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean)
 const unresolvedNames = (value: unknown): Array<string> =>
-  Array.isArray(value) ? value.flatMap((entry) => entry instanceof HermesAmbiguousOctal ? entry.possibleValues : []) : []
+  configList(value).flatMap((entry) => entry instanceof HermesLoaderDependent ? possibleValues(entry, Array.isArray(value)) : [])
 
 /** Read-only inspection of an explicit Hermes profile directory. */
 export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
@@ -499,7 +516,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     const text = yield* fs.readFileString(configFile).pipe(Effect.mapError(() => renderError("RENDER_TARGET_CONFIG_INVALID", `config.yaml unreadable: ${configFile}`)))
     let parsed: unknown
     try {
-      parsed = parseHermesYaml(text) ?? {}
+      parsed = parseHermesYaml(text, true) ?? {}
     } catch {
       return yield* renderError("RENDER_TARGET_CONFIG_INVALID", `config.yaml is not valid YAML (contents not shown): ${configFile}`)
     }
@@ -514,8 +531,12 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
 
   const externalDirs: Array<ExternalDirFact> = []
   for (const entry of configList(skillsCfg.external_dirs)) {
-    if (entry instanceof HermesAmbiguousOctal) {
-      externalDirs.push({ raw: entry.source, resolved: null, kind: "unresolved", possiblePaths: entry.possibleValues, names: [] })
+    if (entry instanceof HermesLoaderDependent) {
+      const possiblePaths = possibleValues(entry, Array.isArray(skillsCfg.external_dirs))
+      const candidates = yield* Effect.forEach(possiblePaths, (candidate) =>
+        hasPathVariable(candidate) ? Effect.succeed(null) : resolveHermesPath(home, candidate))
+      const possibleMounts = candidates.flatMap((candidate) => candidate?.status === "resolved" ? [candidate.path] : [])
+      externalDirs.push({ raw: entry.source, resolved: null, kind: "unresolved", possiblePaths, possibleMounts, names: [] })
       continue
     }
     if (typeof entry !== "string") {
@@ -565,7 +586,9 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     : (yield* isDir(fs, localSkillsDir)) ? yield* walkSkills(localSkillsDir) : EMPTY_SCAN
   let createDir: CreateDirFact | null = null
   const createRaw = typeof skillsCfg.create_dir === "string" ? skillsCfg.create_dir.trim() : ""
-  if (createRaw) {
+  if (skillsCfg.create_dir instanceof HermesLoaderDependent && possibleValues(skillsCfg.create_dir, false).length > 0) {
+    createDir = { raw: skillsCfg.create_dir.source, resolved: null, status: "unresolved", skills: [] }
+  } else if (createRaw) {
     if (hasPathVariable(createRaw)) createDir = { raw: createRaw, resolved: null, status: "unresolved", skills: [] }
     else {
       const resolution = yield* resolveHermesPath(home, createRaw)
@@ -694,7 +717,7 @@ export interface HermesRender {
     readonly id: string
     readonly name: string
     readonly path: string
-    readonly mountedNow: boolean
+    readonly mountedNow: boolean | null
     readonly afterApply: GrantEffect
     readonly detail?: string
     readonly disabledOnPlatforms?: ReadonlyArray<string>
@@ -746,6 +769,7 @@ export const renderHermes = (input: {
   }
   const desired = granted.map((s) => s.path).sort()
   const current = new Set(facts.externalDirs.flatMap((d) => (d.resolved !== null ? [d.resolved] : [])))
+  const possibleCurrent = new Set(facts.externalDirs.flatMap((d) => d.possibleMounts ?? []))
   const createSkills = facts.createDir?.skills ?? []
   const disabled = new Set(facts.disabled)
   const unresolvedDisabled = new Set(facts.unresolvedDisabled)
@@ -802,8 +826,9 @@ export const renderHermes = (input: {
       ? `the native YAML loader determines whether skills.platform_disabled restricts ${skill.name} on ${unresolvedPlatforms.join(", ")}`
       : undefined
     const detail = [effectDetail, loadDetail, platformDetail, unresolvedPlatformDetail].filter(Boolean).join(". ")
+    const mountedNow = current.has(skill.path) ? true : possibleCurrent.has(skill.path) ? null : false
     return {
-      id: skill.id, name: skill.name, path: skill.path, mountedNow: current.has(skill.path), afterApply,
+      id: skill.id, name: skill.name, path: skill.path, mountedNow, afterApply,
       ...(platforms.length > 0 ? { disabledOnPlatforms: platforms } : {}),
       ...(detail ? { detail } : {})
     }

@@ -30,7 +30,7 @@ const hermesText = (r: HermesRender, diff: boolean): string => [
   ...r.fragment.text.trimEnd().split("\n").map((line) => `  ${line}`),
   `apply: ${r.fragment.apply}`,
   "grants:",
-  ...r.grants.map((g) => `  ${g.id}  ${g.afterApply}${g.mountedNow ? " (mounted now)" : ""}${g.detail ? ` — ${g.detail}` : ""}`),
+  ...r.grants.map((g) => `  ${g.id}  ${g.afterApply}${g.mountedNow === null ? " (current mount unresolved)" : g.mountedNow ? " (mounted now)" : ""}${g.detail ? ` — ${g.detail}` : ""}`),
   ...(diff
     ? [
       `diff (skills.external_dirs, semantic): ${r.diff.changed ? "changes" : "no change"}`,

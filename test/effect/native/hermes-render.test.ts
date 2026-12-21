@@ -192,6 +192,29 @@ describe("hprof render hermes", () => {
     expect(r.negativeControls[0].finding).toContain("A1 violation")
   })
 
+  test("loader-dependent binary-like paths and booleans are unresolved in YAML 1.2", () => {
+    const w = fresh({ granted: ["8"] })
+    fs.renameSync(path.join(w.skills, "beta"), path.join(w.skills, "8"))
+    fs.writeFileSync(path.join(w.skills, "8", "SKILL.md"), '---\nname: "8"\ndescription: fixture\n---\n')
+    const config = path.join(w.hermes, "config.yaml")
+    fs.renameSync(path.join(w.skills, "8"), path.join(w.hermes, "8"))
+    fs.mkdirSync(path.join(w.hermes, "off"))
+    fs.cpSync(path.join(w.skills, "alpha"), path.join(w.hermes, "off", "alpha"), { recursive: true })
+    fs.renameSync(path.join(w.skills, "alpha"), path.join(w.hermes, "alpha"))
+    const manifest = { ...w.manifest, sources: {
+      authored: { ...w.manifest.sources.authored, root: w.hermes },
+    }, base: ["8", "alpha"] }
+    fs.writeFileSync(w.file, JSON.stringify(manifest))
+    fs.writeFileSync(config, "%YAML 1.2\n---\nskills:\n  external_dirs: [0o10]\n  disabled: [0o10]\n  create_dir: off\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.diff.externalDirs.remove).toEqual([{ raw: "0o10", kind: "unresolved", possiblePaths: ["0o10", "8"], names: [] }])
+    expect(r.createDir).toMatchObject({ raw: "off", status: "unresolved" })
+    expect(r.grants).toMatchObject([
+      { name: "8", mountedNow: null, afterApply: "unresolved-disabled" },
+      { name: "alpha", afterApply: "unresolved-create-dir" }
+    ])
+  })
+
   test("bare zero-led sexagesimal paths stay literal but decimal forms remain floats", () => {
     const w = fresh()
     fs.writeFileSync(path.join(w.hermes, "config.yaml"), 'skills:\n  external_dirs: [0:10, 0:10.0, !!float "nan"]\n')
