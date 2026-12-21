@@ -41,9 +41,36 @@ describe("untested harness versions", () => {
     expect("refused" in tested.launch || tested.launch.notices).toBeUndefined()
   })
 
+  test("OMP: prompt refusal is visible in the native context", async () => {
+    for (const [version, prompt, code, readiness] of [
+      ["19.6.1-rc.1", "fixture", "OMP_PROMPT_UNQUALIFIED", "blocked:omp-prompt-unqualified"],
+      ["19.6.1", "🍎".repeat(25_001), "OMP_PROMPT_TOO_LARGE", "blocked:omp-prompt-too-large"]
+    ] as const) {
+      const c = await Effect.runPromise(
+        composeOmp({ viewRoot: "/profile/generations", target: { executable: "/bin/omp", prefixArgs: [] }, grants: [], mcp: [], prompt }).pipe(
+          Effect.provideService(NativeVersion, { read: () => Effect.succeed(version) })
+        )
+      )
+      expect(c.launch).toMatchObject({ refused: { code } })
+      expect(c.nativeContext.readiness).toBe(readiness)
+      expect(c.nativeContext.limitations.join(" ")).not.toContain("hprof launches it anyway")
+    }
+  })
+
+  test("OMP: a too-long Windows base command is blocked during planning", async () => {
+    const c = await Effect.runPromise(
+      composeOmp({
+        target: { executable: "C:\\Program Files\\OMP\\omp.exe", prefixArgs: [] },
+        viewRoot: "C:\\Profile Store\\generations", platform: "win32", grants: [], mcp: [], prompt: "x".repeat(40_000)
+      }).pipe(Effect.provideService(NativeVersion, { read: () => Effect.succeed("19.6.1") }))
+    )
+    expect(c.launch).toMatchObject({ refused: { code: "LAUNCH_ARGUMENT_TOO_LARGE" } })
+    expect(c.nativeContext.readiness).toBe("blocked:launch-argument-too-large")
+  })
+
   test("OMP: an untested version composes the launch instead of refusing", async () => {
     const c = await Effect.runPromise(
-      composeOmp({ target: { executable: "/bin/omp", prefixArgs: [] }, grants: [], mcp: [] }).pipe(
+      composeOmp({ viewRoot: "/profile/generations", target: { executable: "/bin/omp", prefixArgs: [] }, grants: [], mcp: [] }).pipe(
         Effect.provideService(NativeVersion, { read: () => Effect.succeed("20.0.0") })
       )
     )

@@ -134,7 +134,8 @@ export const PromptSpec = object("prompt", {
   file: Schema.optionalKey(PromptFile("prompt.file")),
   pi: Schema.optionalKey(PromptLeaf("prompt.pi")),
   claude: Schema.optionalKey(PromptLeaf("prompt.claude")),
-  codex: Schema.optionalKey(PromptLeaf("prompt.codex"))
+  codex: Schema.optionalKey(PromptLeaf("prompt.codex")),
+  omp: Schema.optionalKey(PromptLeaf("prompt.omp"))
 }).check(Schema.makeFilter((spec) =>
   spec.text !== undefined && spec.file !== undefined
     ? "prompt: set at most one of text or file"

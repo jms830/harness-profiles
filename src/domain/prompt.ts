@@ -17,7 +17,7 @@ export const PROMPT_ARGUMENT_MAX_BYTES = 100_000
 /** Value-safe facts about the selected prompt (no text). */
 export interface PromptDescription {
   /** Manifest value used: the shared `prompt` or a harness value (`prompt.<harness>`). */
-  readonly origin: "shared" | "pi" | "claude" | "codex"
+  readonly origin: "shared" | "pi" | "claude" | "codex" | "omp"
   readonly source: "inline" | "file"
   readonly path: string | null
   /** Unicode code points. */
@@ -35,7 +35,7 @@ const invalid = (message: string) => new PlanError({ code: "PLAN_PROMPT_INVALID"
 /** The manifest value that applies to `agent`: its harness value, else the shared one. */
 export const selectPrompt = (spec: PromptSpec | undefined, agent: AgentId) => {
   if (spec === undefined) return undefined
-  if ((agent === "pi" || agent === "claude" || agent === "codex") && spec[agent] !== undefined) {
+  if ((agent === "pi" || agent === "claude" || agent === "codex" || agent === "omp") && spec[agent] !== undefined) {
     return { leaf: spec[agent]!, origin: agent, label: `prompt.${agent}` } as const
   }
   return spec.text !== undefined || spec.file !== undefined ? { leaf: spec, origin: "shared", label: "prompt" } as const : undefined

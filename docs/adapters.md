@@ -4,7 +4,7 @@ Identity, skill selection and MCP are separate dimensions. A row claims only wha
 
 ## Harness versions
 
-hprof is never the version gate. The versions listed in each row are the tested set, not an allowlist: any installed version, older or newer, launches with the same curation. When the version is outside the tested set, or `<executable> --version` can't be read, the plan lists it as a limitation and the launch writes one line to stderr before the child starts:
+The listed harness versions are the tested set for ordinary launches. An untested installed version can launch with the same curation, which is unverified on that version. Features with separate qualification can require a known version. For example, OMP accepts a profile prompt on 19.4.1, 19.4.8, 19.4.9 and 19.6.1. When the version is outside the tested set, or `<executable> --version` can't be read, the plan lists it as a limitation and the launch writes one line to stderr before the child starts:
 
 ```
 hprof: Claude Code 2.1.340 is not a tested version (tested: 2.1.74, 2.1.178, 2.1.333, 2.1.337); hprof launches it anyway and its curation is unverified on this version.
@@ -44,7 +44,7 @@ Everything after the first `--` that the harness accepts is forwarded unless its
 | Claude Code | `--append-system-prompt-file` | Passes through; Claude Code combines it natively (2.1.283 and later). |
 | Claude Code | `--system-prompt`, `--system-prompt-file` | Replace Claude Code's default prompt only; the profile append stays (probed on 2.1.346). |
 | Codex | `-c`/`--config developer_instructions=…` | Merged into the one overlay after the profile prompt and skill references (the caller's last value). |
-| OMP | any | A shared profile prompt refuses the launch (`OMP_PROMPT_UNSUPPORTED`). |
+| OMP | `--append-system-prompt` | Refused: OMP keeps only the last one, so a forwarded one would replace the profile prompt (measured on 19.6.1). `--system-prompt` is not in OMP's forwarding allowlist. |
 
 Without a profile prompt, these flags behave as before. On Claude Code v2, a forwarded `--append-system-prompt` is then the only one and passes unchanged.
 
