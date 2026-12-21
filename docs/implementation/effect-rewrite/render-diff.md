@@ -43,13 +43,15 @@ What the render produces:
   export is independent: no hprof state paths are used (Option A). The renderer refuses a canonical
   grant when Hermes cannot derive a catalog name from its skill header.
 - **Per grant:** whether it is mounted now, and its effect after applying the fragment: `listed`,
-  `shadowed-by-local`, `shadowed-by-create-dir`, `unresolved-local`, `unresolved-create-dir`, `unresolved-disabled`, `disabled` or
+  `shadowed-by-local`, `shadowed-by-create-dir`, `unresolved-config`, `unresolved-local`, `unresolved-create-dir`, `unresolved-disabled`, `disabled` or
   `disabled-on-platform`.
 - **Diff:** add, remove and keep for each `external_dirs` entry, classified as single-skill,
   store, missing, unresolved, env-reference or local. Incomplete scans report unknown exposure
   and retain any skill names that could be read. A loader-dependent scalar in a YAML 1.2 document
   is reported as unresolved with its possible paths. The current mount status is unknown when
-  a loader-dependent path could point to the grant.
+  a loader-dependent path could point to the grant. When one loader may reject the file
+  and fall back to an earlier config, the diff entries describe the file on disk.
+  The effective change status is unknown (`changed: null`) and grant effects are `unresolved-config`.
 - **Negative controls:** a current or proposed whole-store mount is reported as an A1 violation.
   Environment references are reported as unknown exposure.
 - **Not strict, with reasons:** local, bundled, hub and agent skills always load, and `disabled` is

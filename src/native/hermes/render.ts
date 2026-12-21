@@ -57,6 +57,7 @@ class HermesFloat {
 const YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
 const YAML_INT_TAG = "tag:yaml.org,2002:int"
 const YAML_TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"
+const REJECTED_NUMERIC_TAG = Symbol("rejected Hermes numeric tag")
 /** Numeric constructors for the YAML 1.1/1.2 modes of Hermes's pinned ruamel loader. */
 const hermesInteger = (source: string, yaml11: boolean): bigint => {
   const negative = source.startsWith("-")
@@ -64,7 +65,7 @@ const hermesInteger = (source: string, yaml11: boolean): bigint => {
   let magnitude: bigint
   if (/^0[box]/.test(value)) {
     magnitude = BigInt(value)
-  } else if (yaml11 && /^0[0-7]*$/.test(value)) {
+  } else if (yaml11 && /^0\d*$/.test(value)) {
     magnitude = BigInt(`0o${value}`)
   } else if (yaml11 && /^\d+(?::\d+)+$/.test(value)) {
     magnitude = value.split(":").reduce((total, part) => total * 60n + BigInt(part), 0n)
@@ -87,6 +88,18 @@ const hermesFloat = (source: string, yaml11: boolean): HermesFloat => {
   if (!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/.test(value)) throw new Error("invalid Hermes float")
   return new HermesFloat(Number(value))
 }
+
+const explicitNumericTag = (tag: ScalarTag): ScalarTag => ({
+  ...tag, default: false,
+  resolve(source, onError, options) {
+    try {
+      return tag.resolve(source, onError, options)
+    } catch {
+      // A constructor can reject on only one of Hermes's loader backends.
+      return REJECTED_NUMERIC_TAG
+    }
+  }
+})
 
 const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
   version: "1.1", logLevel: "silent", merge: true,
@@ -121,7 +134,7 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
     return [
       ...tags.filter((tag) => typeof tag === "string" || (tag.tag !== YAML_INT_TAG && tag.tag !== YAML_FLOAT_TAG)),
       ...(hasTimestamp ? [] : ["timestamp" as const]),
-      integer, float, { ...integer, default: false }, { ...float, default: false }, boolean
+      integer, float, explicitNumericTag(integer), explicitNumericTag(float), boolean
     ]
   }
 }
@@ -171,6 +184,7 @@ export interface CreateDirFact {
 export interface HermesTargetFacts {
   readonly target: string
   readonly configPresent: boolean
+  readonly configMayRecover: boolean
   readonly externalDirs: ReadonlyArray<ExternalDirFact>
   readonly disabled: ReadonlyArray<string>
   readonly unresolvedDisabled: ReadonlyArray<string>
@@ -190,7 +204,7 @@ export interface HermesTargetFacts {
 }
 
 class HermesTimestamp {
-  constructor(readonly source: string) {}
+  constructor(readonly text: string) {}
 }
 
 class HermesLoaderDependent {
@@ -201,14 +215,16 @@ const nativeYamlValue = (value: unknown, source: string, tag: string | undefined
   if (!(value instanceof Date)) return value
   // Hermes's implicit timestamp resolver leaves unpadded bare dates as text.
   const unpaddedDate = tag === undefined && source.length < 10 && /^\d{4}-\d{1,2}-\d{1,2}$/.test(source)
-  return unpaddedDate ? source : new HermesTimestamp(source)
+  return unpaddedDate ? source : new HermesTimestamp(hermesTimestampText(source))
 }
 
-const parseHermesYaml = (text: string, compareLoaders = false): unknown => {
+const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown; configMayRecover: boolean } => {
   const document = parseDocument(text, HERMES_YAML_OPTIONS)
   if (document.errors.length > 0 || document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")) {
     throw new Error("invalid Hermes YAML")
   }
+  let configMayRecover = false
+  const compare = compareLoaders && document.directives?.yaml.version === "1.2"
   visit(document, {
     Scalar(_, node, ancestors) {
       const source = node.source
@@ -218,20 +234,29 @@ const parseHermesYaml = (text: string, compareLoaders = false): unknown => {
       // With an explicit YAML 1.2 directive Hermes's pure loader follows the
       // directive, while its C loader can still resolve values as 1.1.
       const parent = ancestors.at(-1)
-      if (!compareLoaders || document.directives?.yaml.version !== "1.2" ||
-          (parent && "key" in parent && parent.key === node)) return
+      if (!compare || (parent && "key" in parent && parent.key === node)) {
+        if (value === REJECTED_NUMERIC_TAG) throw new Error("invalid Hermes numeric tag")
+        return
+      }
       if (node.tag === undefined && node.type !== "PLAIN") return
       const legacySource = node.tag === undefined ? source
         : node.tag === "!" ? `! ${JSON.stringify(source)}` : `!<${node.tag}> ${JSON.stringify(source)}`
       const legacy = parseDocument(legacySource, HERMES_YAML_OPTIONS)
-      if (legacy.errors.length > 0 || !isScalar(legacy.contents)) return
+      if (legacy.errors.length > 0 || !isScalar(legacy.contents)) {
+        if (value === REJECTED_NUMERIC_TAG) throw new Error("invalid Hermes numeric tag")
+        return
+      }
       const alternate = nativeYamlValue(legacy.contents.value, source, node.tag)
+      if (value === REJECTED_NUMERIC_TAG || alternate === REJECTED_NUMERIC_TAG) {
+        if (value === alternate) throw new Error("invalid Hermes numeric tag")
+        configMayRecover = true
+      }
       if (!Object.is(alternate, value) && (typeof alternate !== typeof value || hermesScalarText(alternate) !== hermesScalarText(value))) {
         node.value = new HermesLoaderDependent(source, [alternate, value])
       }
     }
   })
-  return document.toJS()
+  return { value: document.toJS(), configMayRecover }
 }
 
 const FOLDER_ALIASES_ONLY = Symbol("folder aliases only")
@@ -245,7 +270,7 @@ const nativeName = (text: string, folder: string): CatalogName => {
   if (!closing) return folder
   const yaml = rest.slice(0, closing.index)
   try {
-    const front = parseHermesYaml(yaml)
+    const { value: front } = parseHermesYaml(yaml)
     if (front === null || typeof front !== "object" || Array.isArray(front)) return folder
     const fields = front as Record<string, unknown>
     const description = fields.description instanceof HermesFloat ? fields.description.value : fields.description
@@ -464,13 +489,22 @@ const hermesTimestampText = (source: string): string => {
   const date = `${year}-${twoDigits(month!)}-${twoDigits(day!)}`
   if (hour === undefined) return date
   const time = `${twoDigits(hour)}:${twoDigits(minute!)}:${twoDigits(second!)}`
-  const microseconds = fraction?.padEnd(6, "0").slice(0, 6)
-  const fractional = microseconds && microseconds !== "000000" ? `.${microseconds}` : ""
-  if (zone === undefined) return `${date} ${time}${fractional}`
-  if (zone === "Z") return `${date} ${time}${fractional}+00:00`
+  const roundUp = Number(fraction?.[6] ?? "0") >= 5 ? 1 : 0
+  const microseconds = Number(fraction?.padEnd(6, "0").slice(0, 6) ?? "0") + roundUp
+  let rendered = `${date} ${time}`
+  if (microseconds === 1_000_000) {
+    const nextSecond = new Date(Date.parse(`${date}T${time}Z`) + 1000)
+    const iso = nextSecond.toISOString()
+    if (iso.startsWith("+")) throw new Error("Hermes timestamp is outside the supported year range")
+    rendered = iso.slice(0, 19).replace("T", " ")
+  } else if (microseconds > 0) {
+    rendered += `.${String(microseconds).padStart(6, "0")}`
+  }
+  if (zone === undefined) return rendered
+  if (zone === "Z") return `${rendered}+00:00`
   const [zoneHour, zoneMinute = "00"] = zone.slice(1).split(":")
   const sign = Number(zoneHour) === 0 && Number(zoneMinute) === 0 ? "+" : zone[0]
-  return `${date} ${time}${fractional}${sign}${twoDigits(zoneHour!)}:${zoneMinute}`
+  return `${rendered}${sign}${twoDigits(zoneHour!)}:${zoneMinute}`
 }
 
 const hermesFloatText = (value: number): string => {
@@ -486,7 +520,7 @@ const hermesFloatText = (value: number): string => {
 
 const hermesScalarText = (entry: unknown): string | undefined => {
   if (typeof entry === "string") return entry
-  if (entry instanceof HermesTimestamp) return hermesTimestampText(entry.source)
+  if (entry instanceof HermesTimestamp) return entry.text
   if (entry instanceof HermesFloat) return hermesFloatText(entry.value)
   if (typeof entry === "bigint") return String(entry)
   if (typeof entry === "boolean") return entry ? "True" : "False"
@@ -527,11 +561,14 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   if (!recognized) return yield* renderError("RENDER_TARGET_UNRECOGNIZED", `not a Hermes profile directory (no config.yaml, skills/, .env or SOUL.md): ${home}`)
 
   let config: Record<string, unknown> = {}
+  let configMayRecover = false
   if (configPresent) {
     const text = yield* fs.readFileString(configFile).pipe(Effect.mapError(() => renderError("RENDER_TARGET_CONFIG_INVALID", `config.yaml unreadable: ${configFile}`)))
     let parsed: unknown
     try {
-      parsed = parseHermesYaml(text, true) ?? {}
+      const result = parseHermesYaml(text, true)
+      parsed = result.value ?? {}
+      configMayRecover = result.configMayRecover
     } catch {
       return yield* renderError("RENDER_TARGET_CONFIG_INVALID", `config.yaml is not valid YAML (contents not shown): ${configFile}`)
     }
@@ -625,6 +662,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   return {
     target: home,
     configPresent,
+    configMayRecover,
     externalDirs,
     disabled: names(skillsCfg.disabled),
     unresolvedDisabled: unresolvedNames(skillsCfg.disabled),
@@ -717,7 +755,7 @@ export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undef
 // Render + diff (pure)
 // ---------------------------------------------------------------------------------------------
 
-export type GrantEffect = "listed" | "shadowed-by-local" | "shadowed-by-create-dir" | "unresolved-local" | "unresolved-create-dir" | "unresolved-disabled" | "disabled" | "disabled-on-platform"
+export type GrantEffect = "listed" | "shadowed-by-local" | "shadowed-by-create-dir" | "unresolved-config" | "unresolved-local" | "unresolved-create-dir" | "unresolved-disabled" | "disabled" | "disabled-on-platform"
 
 export interface HermesRender {
   readonly harness: "hermes"
@@ -743,7 +781,7 @@ export interface HermesRender {
       readonly remove: ReadonlyArray<Pick<ExternalDirFact, "raw" | "kind" | "names" | "incomplete" | "possiblePaths">>
       readonly keep: ReadonlyArray<string>
     }
-    readonly changed: boolean
+    readonly changed: boolean | null
   }
   readonly negativeControls: ReadonlyArray<{ readonly raw: string; readonly finding: string }>
   readonly local: { readonly dir: string; readonly count: number; readonly shadows: ReadonlyArray<string> }
@@ -771,6 +809,7 @@ export const renderHermes = (input: {
   readonly mcpSelected: ReadonlyArray<string>
 }): HermesRender | RenderError => {
   const { facts, granted } = input
+  const recoveryWarning = "A native YAML loader may reject config.yaml and recover an earlier config. Current mounts and grant effects are unresolved."
   for (const skill of granted) {
     if (hasExcludedComponent(skill.path)) {
       return renderError("RENDER_UNREPRESENTABLE", `skill ${skill.id}: canonical path is inside a directory excluded by Hermes`)
@@ -789,6 +828,8 @@ export const renderHermes = (input: {
   const disabled = new Set(facts.disabled)
   const unresolvedDisabled = new Set(facts.unresolvedDisabled)
   const grants = [...granted].sort((a, b) => a.id.localeCompare(b.id)).map((skill) => {
+    const grant = { id: skill.id, name: skill.name, path: skill.path }
+    if (facts.configMayRecover) return { ...grant, mountedNow: null, afterApply: "unresolved-config" as const }
     // Hermes's catalog exempts its operating manual. skill_view checks the
     // configured disable lists separately when opening the skill.
     const essential = skill.name === ESSENTIAL_SKILL
@@ -843,7 +884,7 @@ export const renderHermes = (input: {
     const detail = [effectDetail, loadDetail, platformDetail, unresolvedPlatformDetail].filter(Boolean).join(". ")
     const mountedNow = current.has(skill.path) ? true : possibleCurrent.has(skill.path) ? null : false
     return {
-      id: skill.id, name: skill.name, path: skill.path, mountedNow, afterApply,
+      ...grant, mountedNow, afterApply,
       ...(platforms.length > 0 ? { disabledOnPlatforms: platforms } : {}),
       ...(detail ? { detail } : {})
     }
@@ -894,7 +935,7 @@ export const renderHermes = (input: {
       ]
     },
     grants,
-    diff: { externalDirs: { add, remove, keep }, changed: add.length > 0 || remove.length > 0 },
+    diff: { externalDirs: { add, remove, keep }, changed: facts.configMayRecover ? null : add.length > 0 || remove.length > 0 },
     negativeControls,
     local: { dir: facts.localSkillsDir, count: facts.localSkills.length, shadows },
     createDir: facts.createDir ? {
@@ -911,6 +952,7 @@ export const renderHermes = (input: {
     },
     notes: [
       LIVE_RELOAD_NOTE,
+      ...(facts.configMayRecover ? [recoveryWarning] : []),
       "Hermes re-reads skills.external_dirs when config.yaml's mtime changes, per process; a long-running gateway may need its own reload.",
       "Curator: it scans the profile's local skills and skips granted external mounts (tools/skill_usage.py:219-241).",
       "skills.create_dir exists in Hermes 1.0.4: it is where agent-written skills are created, and its skills outrank external mounts; when unset (or equal to the local skills dir) agent-written skills go to the profile's local skills/.",

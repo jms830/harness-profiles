@@ -33,7 +33,7 @@ const hermesText = (r: HermesRender, diff: boolean): string => [
   ...r.grants.map((g) => `  ${g.id}  ${g.afterApply}${g.mountedNow === null ? " (current mount unresolved)" : g.mountedNow ? " (mounted now)" : ""}${g.detail ? ` — ${g.detail}` : ""}`),
   ...(diff
     ? [
-      `diff (skills.external_dirs, semantic): ${r.diff.changed ? "changes" : "no change"}`,
+      `diff (skills.external_dirs, semantic): ${r.diff.changed === null ? "unresolved" : r.diff.changed ? "changes" : "no change"}`,
       ...r.diff.externalDirs.add.map((p) => `  + ${p}`),
       ...r.diff.externalDirs.remove.map((d) => `  - ${d.raw} [${d.kind}${d.names.length ? `: ${d.names.length} skill(s)` : ""}]`),
       ...r.diff.externalDirs.keep.map((p) => `  = ${p}`)

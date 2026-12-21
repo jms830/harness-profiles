@@ -202,6 +202,31 @@ describe("hprof render hermes", () => {
     expect(r.negativeControls[0].finding).toContain("A1 violation")
   })
 
+  test("loader rejection makes the effective config unknown", () => {
+    const w = fresh({ granted: ["8", "alpha"] })
+    const bundle = path.join(w.hermes, "8")
+    fs.renameSync(path.join(w.skills, "beta"), bundle)
+    fs.renameSync(path.join(w.skills, "alpha"), path.join(w.hermes, "alpha"))
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "8"\ndescription: fixture\n---\n')
+    w.manifest.sources.authored.root = w.hermes
+    fs.writeFileSync(w.file, JSON.stringify(w.manifest))
+    for (const [tag, raw, possiblePath] of [
+      ["!!int 08", "08", "8"],
+      ['!!float "1:20"', "1:20", "80.0"]
+    ] as const) {
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${tag}, alpha]\n  disabled: [${tag}, alpha]\n`)
+      const args = ["render", w.file, "dev", "hermes", "--target", w.hermes]
+      const r = json(hprof(...args, "--json"))
+      expect(r.diff.changed).toBeNull()
+      expect(r.diff.externalDirs.remove).toEqual([{ raw, kind: "unresolved", possiblePaths: [possiblePath], names: [] }])
+      expect(r.grants).toMatchObject([
+        { name: "8", mountedNow: null, afterApply: "unresolved-config" },
+        { name: "alpha", mountedNow: null, afterApply: "unresolved-config" }
+      ])
+      expect(hprof(...args, "--diff").stdout).toContain("semantic): unresolved")
+    }
+  })
+
   test("loader-dependent binary-like paths and booleans are unresolved in YAML 1.2", () => {
     const w = fresh({ granted: ["8"] })
     fs.renameSync(path.join(w.skills, "beta"), path.join(w.skills, "8"))
@@ -261,13 +286,18 @@ describe("hprof render hermes", () => {
 
   test.skipIf(process.platform === "win32")("Hermes scans the whole store named by an unquoted timestamp", () => {
     const w = fresh()
-    const stamp = "2026-12-21 14:30:00"
-    const store = path.join(w.hermes, stamp)
-    fs.renameSync(w.store, store)
-    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${stamp}]\n`)
+    const timestamps = [
+      ["2026-12-21 14:30:00", "2026-12-21 14:30:00"],
+      ["2026-12-21T14:30:59.9999999Z", "2026-12-21 14:31:00+00:00"],
+      ["2026-12-31T23:59:59.9999995-08:00", "2027-01-01 00:00:00-08:00"],
+      ["2026-12-21T14:30:59.1234565Z", "2026-12-21 14:30:59.123457+00:00"]
+    ] as const
+    for (const [, stamp] of timestamps) fs.cpSync(w.store, path.join(w.hermes, stamp), { recursive: true })
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${timestamps.map(([source]) => source).join(", ")}]\n`)
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.externalDirs.remove).toContainEqual({ raw: stamp, kind: "store", names: ["s1", "s2"] })
-    expect(r.negativeControls[0].finding).toContain("A1 violation")
+    expect(r.diff.externalDirs.remove).toEqual(timestamps.map(([, raw]) => ({ raw, kind: "store", names: ["s1", "s2"] })))
+    expect(r.negativeControls).toHaveLength(timestamps.length)
+    for (const { finding } of r.negativeControls) expect(finding).toContain("A1 violation")
   })
 
   test("a packaged version stamp takes precedence over placeholder metadata", () => {
