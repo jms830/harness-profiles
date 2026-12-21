@@ -16,7 +16,7 @@ import { renderClaudeMcpConfig } from "../native/claude/mcp.ts"
 import type { CodexContextDescription } from "../native/codex/context.ts"
 import { toCodexServer } from "../native/codex/mcp.ts"
 import { composeClaude, composeCodex, composeOmp, composePi, type NativeLaunch } from "../native/compose.ts"
-import type { OmpContextDescription } from "../native/omp/context.ts"
+import { OMP_OVERLAY_FILE, ompOverlay, type OmpContextDescription } from "../native/omp/context.ts"
 import type { PiContextDescription } from "../native/pi/context.ts"
 import { renderPiMcpConfig, requiredEnvNames, selectMcp, type PiMcpServerConfig } from "../native/pi/mcp.ts"
 
@@ -235,7 +235,7 @@ export interface Plan {
    * skipped. A diagnostic, not a generation input, so it is not part of `id`.
    */
   readonly skipped?: ReadonlyArray<SkippedBundle>
-  /** sha256 of every field above except `skipped`, in this order. */
+  /** Plan input digest. The OMP overlay path is derived from this id. */
   readonly id: string
 }
 
@@ -247,7 +247,7 @@ const PROMPT_DELIVERY: Readonly<Partial<Record<AgentId, string>>> = {
   pi: "--append-system-prompt <generation>/hprof-profile-prompt.md, after Pi's default prompt",
   claude: "--append-system-prompt (inline argument), after Claude Code's default prompt",
   codex: "-c developer_instructions: the profile prompt, then the skill references",
-  omp: "--append-system-prompt <generation>/hprof-profile-prompt.md, after OMP's default prompt"
+  omp: "--append-system-prompt (literal argument), after OMP's default prompt, replacing APPEND_SYSTEM.md"
 }
 
 export interface McpPlan {
@@ -412,5 +412,11 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
   const identity = claudeContext && claudeContext.settings.model.from === "base"
     ? { ...codexNormalized, nativeContext: { ...claudeContext, settings: { ...claudeContext.settings, model: { value: null, from: "base" } } } }
     : codexNormalized
-  return { ...result, ...(selection.skipped ? { skipped: selection.skipped } : {}), id: digest(identity) } satisfies Plan
+  const id = digest(identity)
+  // The overlay names the final generation's skills directory. Both apply and run
+  // materialize it from the same plan, and its path depends on the computed id.
+  const ompGeneration = omp && !("refused" in omp.launch)
+    ? { generated: [...omp.generated, { relative: OMP_OVERLAY_FILE, content: ompOverlay(path.join(context.viewRoot, id, "skills")) }] }
+    : {}
+  return { ...result, ...ompGeneration, ...(selection.skipped ? { skipped: selection.skipped } : {}), id } satisfies Plan
 })

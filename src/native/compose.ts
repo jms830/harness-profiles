@@ -28,7 +28,7 @@ import {
 import { PI_MCP_MODULE, piMcpLaunchContribution, requiredEnvNames, type SelectedMcpServer } from "./pi/mcp.ts"
 import { claudeMcpLaunchContribution } from "./claude/mcp.ts"
 import { renderCodexMcpOverlays } from "./codex/mcp.ts"
-import { describeOmpContext, type OmpContextDescription, type OmpGrant, ompLaunchContribution } from "./omp/context.ts"
+import { describeOmpContext, type OmpContextDescription, type OmpGrant, ompLaunchContribution, OMP_PROMPT_NOTICE } from "./omp/context.ts"
 import { untestedVersionNote } from "./versions.ts"
 import {
   claudeLaunchContribution,
@@ -354,12 +354,16 @@ export const composeOmp = Effect.fnUntraced(function*(input: {
     return { nativeContext, settings: {}, generated: [], launch: { refused: { code: contribution.failure.code, message: contribution.failure.message } }, limitations: nativeContext.limitations } satisfies OmpComposition
   }
   const c = contribution.success
+  const notices = versionNotices("OMP", nativeContext.version)
   return {
     nativeContext,
     // Inert hprof metadata in the private root: OMP runs on its ordinary context.
     settings: {},
     generated: c.generated,
-    launch: { executable: c.executable, args: c.args, env: c.env, envNames: c.envNames, ...versionNotices("OMP", nativeContext.version) },
+    launch: {
+      executable: c.executable, args: c.args, env: c.env, envNames: c.envNames,
+      ...(input.prompt === undefined ? notices : { notices: [...(notices.notices ?? []), OMP_PROMPT_NOTICE] })
+    },
     limitations: nativeContext.limitations
   } satisfies OmpComposition
 })

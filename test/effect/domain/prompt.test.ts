@@ -14,6 +14,7 @@ import { validatePortable } from "../../../src/workspace/portable.ts"
 import { loadManifest, validateManifestData } from "../../../src/domain/manifest.ts"
 import { planProfile } from "../../../src/domain/plan.ts"
 import { selectPrompt } from "../../../src/domain/prompt.ts"
+import { NativeVersion } from "../../../src/native/compose.ts"
 import { summarizePlan } from "../../../src/cli/plan.ts"
 import { fixture } from "./fixture.ts"
 
@@ -32,7 +33,8 @@ const issue = (data: unknown): string => {
 }
 const plan = async (file: string, agent: "pi" | "claude" | "codex" | "omp" = "pi") => {
   const program = Effect.flatMap(loadManifest(file), (manifest) => planProfile(manifest, "dev", agent, agent === "pi" ? "strict" : "degraded"))
-  return Effect.runPromise(program.pipe(Effect.provide(BunServices.layer)))
+  const versioned = agent === "omp" ? program.pipe(Effect.provideService(NativeVersion, { read: () => Effect.succeed("19.6.1") })) : program
+  return Effect.runPromise(versioned.pipe(Effect.provide(BunServices.layer)))
 }
 const planFailure = async (file: string) => {
   const program = Effect.flatMap(loadManifest(file), (manifest) => planProfile(manifest, "dev", "pi", "strict"))
@@ -75,7 +77,7 @@ describe("profile prompt manifest surface", () => {
     expect(issue(v2({ text: "\u{1F600}".repeat(60_000) }).data)).toBe("OK")
   })
 
-  test("a harness value replaces the shared one; OMP only sees the shared value", () => {
+  test("a harness value replaces the shared one; OMP falls back to the shared value", () => {
     const spec = { text: "shared", claude: { text: "claude" } }
     expect(selectPrompt(spec, "claude")).toMatchObject({ origin: "claude", leaf: { text: "claude" } })
     expect(selectPrompt(spec, "pi")).toMatchObject({ origin: "shared" })
@@ -185,7 +187,7 @@ describe("profile prompt planning", () => {
     expect(edited.id).not.toBe(first.id)
   })
 
-  test("OMP: a shared prompt is delivered as a generation file; a prompt set only for other harnesses is not", async () => {
+  test("OMP delivers a literal argument and includes the overlay in the generation plan", async () => {
     const withOmp = (prompt: unknown) => {
       const f = v2(prompt)
       f.data.targets.omp = { executable: path.join(f.root, "no-such-omp"), env: [] }
@@ -195,17 +197,18 @@ describe("profile prompt planning", () => {
     const shared = await plan(withOmp({ text: MARKER }).file, "omp")
     expect(shared.prompt).toMatchObject({ origin: "shared", source: "inline", characters: MARKER.length })
     expect(shared.prompt!.delivery).toContain("--append-system-prompt")
-    expect(shared.generated).toEqual([{ relative: "hprof-profile-prompt.md", content: MARKER }])
-    expect(shared.launch && "args" in shared.launch ? shared.launch.args.slice(-2) : shared.launch).toEqual(["--append-system-prompt", { generated: "hprof-profile-prompt.md" }])
+    expect(shared.generated).toEqual([{ relative: "hprof-omp.yml", content: expect.stringContaining(JSON.stringify(path.join(shared.viewRoot, shared.id, "skills"))) }])
+    expect(shared.launch && "args" in shared.launch ? shared.launch.args.slice(-2) : shared.launch).toEqual(["--append-system-prompt", `${MARKER}\n`])
+    expect(shared.launch && "notices" in shared.launch && shared.launch.notices).toContain("hprof: the OMP profile prompt replaces project and user APPEND_SYSTEM.md; OMP's base prompt still applies.")
     expect(JSON.stringify(shared.prompt)).not.toContain("PROFILE-PROMPT-MARKER")
     const others = await plan(withOmp({ pi: { text: MARKER }, claude: { text: MARKER } }).file, "omp")
     expect(others.prompt).toBeUndefined()
-    expect(others.generated).toEqual([])
+    expect(others.generated?.map((file) => file.relative)).toEqual(["hprof-omp.yml"])
     expect(others.launch && "args" in others.launch ? others.launch.args : others.launch).not.toContain("--append-system-prompt")
     // prompt.omp replaces the shared value for OMP only.
     const own = await plan(withOmp({ text: MARKER, omp: { text: "OMP only." } }).file, "omp")
     expect(own.prompt).toMatchObject({ origin: "omp", characters: 9 })
-    expect(own.generated).toEqual([{ relative: "hprof-profile-prompt.md", content: "OMP only." }])
+    expect(own.launch && "args" in own.launch ? own.launch.args.slice(-2) : own.launch).toEqual(["--append-system-prompt", "OMP only.\n"])
   })
 
   test("a file is read at plan time: BOM dropped, edits change the plan id, the path is reported", async () => {

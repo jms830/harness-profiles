@@ -34,11 +34,17 @@ describe("OMP context", () => {
     }
     expect(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }).version.status).toBe("tested")
     expect(refused({ grants, mcpRequested: ["docs"], version: "19.4.1" })).toBe("OMP_MCP_UNSUPPORTED")
-    // Profile prompt: one generation file after the filter; a forwarded prompt flag would replace it (OMP keeps the last).
-    const prompted = ompLaunchContribution(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }), target, "Review first.")
+    // A newline selects OMP's literal prompt path instead of its file loader.
+    const prompted = ompLaunchContribution(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }), target, "Look at @fixture.txt.")
     if (Result.isFailure(prompted)) throw new Error(prompted.failure.message)
-    expect(prompted.success.args).toEqual(["--config", { generated: "hprof-omp.yml" }, "--skills=alpha,private-one", "--append-system-prompt", { generated: "hprof-profile-prompt.md" }])
-    expect(prompted.success.generated).toEqual([{ relative: "hprof-profile-prompt.md", content: "Review first." }])
+    expect(prompted.success.args).toEqual(["--config", { generated: "hprof-omp.yml" }, "--skills=alpha,private-one", "--append-system-prompt", "Look at @fixture.txt.\n"])
+    expect(prompted.success.generated).toEqual([])
+    for (const version of [null, "19.3.0", "20.0.0"]) {
+      const prompt = ompLaunchContribution(describeOmpContext({ grants, mcpRequested: [], version }), target, "fixture")
+      expect(Result.isFailure(prompt) && prompt.failure.code).toBe("OMP_PROMPT_UNQUALIFIED")
+    }
+    const tooLarge = ompLaunchContribution(describeOmpContext({ grants, mcpRequested: [], version: "19.6.1" }), target, "🍎".repeat(25_000))
+    expect(Result.isFailure(tooLarge) && tooLarge.failure.code).toBe("OMP_PROMPT_TOO_LARGE")
     const plain = ompLaunchContribution(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }), target)
     expect(Result.isSuccess(plain) && plain.success.generated).toEqual([])
     const forwarded = validateForwarded("omp", ["--append-system-prompt", "x"])

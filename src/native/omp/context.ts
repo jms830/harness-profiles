@@ -26,21 +26,23 @@
  * Not curated here (stated, not claimed): extensions, MCP, rules, context
  * files, hidden-skill prompt semantics, direct file reads.
  *
- * Profile prompt (OMP 19.6.1, linux-x64, one model request per case): the value of
- * `--append-system-prompt` reaches the model alongside OMP's default prompt; an existing
- * path is read as a file, any other value is used as text. OMP keeps only the last
- * occurrence, so hprof passes one (the generation's PROFILE_PROMPT_FILE) and the
- * inventory refuses a forwarded one.
+ * OMP's prompt resolver treats a value containing a line feed as literal text.
+ * Single-line values can be interpreted as file paths, and recent versions
+ * expand imports from such files. Keep the validated profile text inline.
  */
 import { Effect, Result, Schema } from "effect"
 import { execFile } from "node:child_process"
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
-import { type LaunchArg, PROFILE_PROMPT_FILE } from "../pi/context.ts"
+import { PROMPT_ARGUMENT_MAX_BYTES } from "../../domain/prompt.ts"
+import type { LaunchArg } from "../pi/context.ts"
 import { untestedVersionNote, type VersionStatus, versionStatus } from "../versions.ts"
 
 export const TESTED_OMP_VERSIONS: ReadonlyArray<string> = ["19.4.1", "19.4.8", "19.4.9"]
+// These releases take the multiline literal path before looking at the filesystem.
+const LITERAL_PROMPT_VERSIONS = new Set(["19.4.1", "19.4.8", "19.4.9", "19.6.1"])
+export const OMP_PROMPT_NOTICE = "hprof: the OMP profile prompt replaces project and user APPEND_SYSTEM.md; OMP's base prompt still applies."
 export const OMP_OVERLAY_FILE = "hprof-omp.yml"
 /** First positional words OMP treats as subcommands, aliases included (cli-commands.ts at v19.4.1 through v19.4.9); never forwarded. */
 export const OMP_SUBCOMMANDS: ReadonlyArray<string> = [
@@ -62,7 +64,7 @@ export const OmpContextPolicy = Schema.Struct({
 }).annotate({ message: "OMP native context: expected object" })
 export type OmpContextPolicy = typeof OmpContextPolicy.Type
 
-export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED"])
+export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED", "OMP_PROMPT_UNQUALIFIED", "OMP_PROMPT_TOO_LARGE"])
 export class OmpContextError extends Schema.TaggedError<OmpContextError>()("OmpContextError", {
   code: OmpContextCode,
   message: Schema.String
@@ -100,7 +102,7 @@ const LIMITS = [
   "Skills: native exact-name allowlist (--skills) over OMP's own discovery plus a per-invocation custom directory holding only the granted canonical bundles; ungranted and shadowed copies are not listed (observed 19.4.1). Hidden (hide/disable-model-invocation) granted skills are still offered as commands.",
   "Grants are qualified at launch with `omp skill list` in the same context: a granted name that OMP would not load (ignoredSkills, disabled skill:<name>, skills.enabled=false) or would resolve to a non-canonical copy refuses the launch.",
   "Not curated: extensions, MCP servers, rules, context files and direct file reads remain OMP's ordinary behaviour; requested MCP selection is refused for OMP.",
-  "Profile prompt: added to OMP's default prompt with --append-system-prompt <generation file>; a forwarded --append-system-prompt is refused, because OMP keeps only the last one. Measured by hand on OMP 19.6.1 (linux-x64); it needs a model request, so the test suite covers the arguments and the file, not the model's view.",
+  "Profile prompt: passed as literal text on qualified OMP versions. It replaces project and user APPEND_SYSTEM.md; the OMP base prompt still applies. A forwarded --append-system-prompt is refused.",
   "Tested on OMP 19.4.1 (darwin-arm64, published package matching tag v19.4.1) and on 19.4.8 and 19.4.9 (linux-x64, installed binary); other versions are launched but unverified. By-name loading under the filter was measured on Linux x86_64 at 19.4.8 and 19.4.9 (a filtered-out skill:// read is refused); it is not covered by the test suite because it needs a model request."
 ]
 
@@ -147,18 +149,34 @@ export interface OmpLaunchContribution {
 export const ompLaunchContribution = (
   description: OmpContextDescription,
   target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> },
-  /** Resolved profile prompt text: written to PROFILE_PROMPT_FILE and appended after OMP's default prompt. */
+  /** Resolved profile prompt text, delivered literally without further reads. */
   prompt?: string
 ): Result.Result<OmpLaunchContribution, OmpContextError> => {
   switch (description.readiness) {
-    case "ready":
+    case "ready": {
+      let promptArgs: ReadonlyArray<string> = []
+      if (prompt !== undefined) {
+        const version = description.version.value
+        if (version === null || !LITERAL_PROMPT_VERSIONS.has(version)) {
+          return Result.fail(new OmpContextError({
+            code: "OMP_PROMPT_UNQUALIFIED",
+            message: `literal profile prompts are qualified on OMP ${[...LITERAL_PROMPT_VERSIONS].join(", ")}; selected version: ${version ?? "unknown"}`
+          }))
+        }
+        const literal = prompt.includes("\n") ? prompt : `${prompt}\n`
+        if (Buffer.byteLength(literal, "utf8") > PROMPT_ARGUMENT_MAX_BYTES) {
+          return Result.fail(new OmpContextError({ code: "OMP_PROMPT_TOO_LARGE", message: `OMP profile prompt exceeds ${PROMPT_ARGUMENT_MAX_BYTES} UTF-8 bytes after adding its literal newline` }))
+        }
+        promptArgs = ["--append-system-prompt", literal]
+      }
       return Result.succeed({
         executable: target.executable,
-        args: [...target.prefixArgs, "--config", { generated: OMP_OVERLAY_FILE }, description.filter, ...(prompt === undefined ? [] : ["--append-system-prompt", { generated: PROFILE_PROMPT_FILE }])],
-        generated: prompt === undefined ? [] : [{ relative: PROFILE_PROMPT_FILE, content: prompt }],
+        args: [...target.prefixArgs, "--config", { generated: OMP_OVERLAY_FILE }, description.filter, ...promptArgs],
+        generated: [],
         env: {},
         envNames: []
       })
+    }
     case "blocked:omp-mcp-unsupported":
       return Result.fail(new OmpContextError({ code: "OMP_MCP_UNSUPPORTED", message: "MCP selection is not qualified for OMP; remove the profile's MCP servers for omp or use another harness" }))
     case "blocked:omp-grant-name-duplicate":
