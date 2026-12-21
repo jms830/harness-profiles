@@ -41,7 +41,7 @@ const classContract = (inventory: NativeArgInventory, samples: Record<string, st
   test("every merge option is reported with its rule", () => {
     for (const spec of byClass(inventory, "merge")) {
       for (const name of spec.names) {
-        const merges = ok(agent, occurrence(spec, name, "/tmp/sample"))
+        const merges = ok(agent, occurrence(spec, name, samples[spec.names[0]!] ?? "/tmp/sample"))
           .merges.map((m) => [m.option, m.rule ?? null])
         expect(merges).toEqual([[spec.names[0]!, spec.rule ?? null]])
       }
@@ -208,8 +208,8 @@ describe("Codex forwarded arguments", () => {
   })
 })
 
-describe("OMP forwarded arguments (allowlist, unchanged)", () => {
-  classContract(ompInventory)
+describe("OMP forwarded arguments", () => {
+  classContract(ompInventory, { "--session-id": "12345678-1234-4234-abcd-123456789abc" })
 
   test("the omp-context cases keep their result", () => {
     expect(code("omp", ["--mode", "rpc", "--no-session", "--offline", "-p", "hello world"])).toBe("ok")

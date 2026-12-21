@@ -50,7 +50,7 @@ Requested MCP selection is refused (`OMP_MCP_UNSUPPORTED`). Duplicate granted na
 2. **Qualify grants by OMP itself before any apply or spawn.** A temporary directory with the same links and an overlay adding `includeSkills = grants` is listed with `omp skill list <cwd> --json` in the launch environment. Every grant must be present, and its realpath must be the canonical bundle. Otherwise the launch is refused with `OMP_GRANT_UNAVAILABLE` (would not load, or a non-canonical copy) or `OMP_QUALIFICATION_FAILED`. This runs at launch, not at plan time, because the listing opens OMP's databases just as the session does.
 3. Spawn `omp [prefixArgs] --config <generation>/hprof-omp.yml --skills=<names> <forwarded>`.
 
-Forwarding allowlist: `--model`, `--thinking`, `--mode` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume`, `--append-system-prompt`, `--system-prompt` and all OMP subcommands.
+Forwarding allowlist: `--model`, `--thinking`, `--mode`, `--session-id` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume`, `--append-system-prompt`, `--system-prompt` and all OMP subcommands.
 
 **Profile prompt.** hprof passes `prompt.omp` or the shared `prompt` as one literal
 `--append-system-prompt` on the explicit `omp launch` route. This keeps forwarded
@@ -68,6 +68,23 @@ before launching with the profile prompt. With no profile prompt, hprof adds no
 prompt argument and OMP discovers its ordinary append file.
 
 The generation plan includes the OMP overlay for both `apply` and `run`.
+
+**Fixed session IDs.** For OMP 19.4.2 and later, forward one `--session-id <lowercase UUID>`
+to start or resume a named session for the current hprof profile and canonical
+working directory. hprof supplies OMP's explicit working directory and local
+session directory so OMP's automatic lookup cannot reopen a session from another
+project. Unknown and older versions refuse the option before creating the session
+directory. ACP mode also refuses the option because it creates its own session IDs. Ordinary launches continue to use OMP's own session location.
+
+Named sessions live under the profile's private native root in
+`omp-sessions/<working-directory digest>`. The path persists across generations
+and `hprof remove`. This does not import existing ordinary OMP sessions. For new
+and reopened named sessions, hprof applies the current profile's grant filter and
+prompt. `--no-session` keeps a run ephemeral when the ID is unused. OMP refuses
+an existing ID in this mode. When starting a named session, OMP also refuses
+an ID that already exists in its ordinary session storage or is reserved by a
+live session. Forwarded `--cwd`, `--session-dir`, `--resume`, and `--continue`
+are refused.
 
 ## Tests at this commit
 

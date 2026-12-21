@@ -37,11 +37,15 @@ import * as path from "node:path"
 import * as FileSystem from "effect/FileSystem"
 import { isPlatformError, type PlatformError } from "effect/PlatformError"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
+import type { Plan } from "../domain/plan.ts"
+import { digest } from "../domain/paths.ts"
 import type { ViewHost } from "../views/host.ts"
 import { withLease } from "../views/lock.ts"
+import { safeDirectory } from "../views/metadata.ts"
 import { applyView, recoverView, type ViewPlan, viewLocation } from "../views/transactions.ts"
 import { LaunchError, launchError } from "./errors.ts"
-import { checkExecutable, childEnvironment, defaultContribution, type LaunchContribution, type LaunchPlan, nativeInvocation, type NativeInvocation, validateForwarded } from "./invocation.ts"
+import { checkExecutable, childEnvironment, defaultContribution, type LaunchContribution, type LaunchPlan, nativeInvocation, type NativeInvocation } from "./invocation.ts"
+import { checkForwarded, type ForwardedCheck } from "./native-args/check.ts"
 
 export const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
 type ForwardedSignal = typeof FORWARDED_SIGNALS[number]
@@ -143,7 +147,29 @@ export const runChild = (invocation: NativeInvocation, env: Record<string, strin
     )
   }))
 
-export type RunPlan = ViewPlan & LaunchPlan
+export type RunPlan = ViewPlan & LaunchPlan & { readonly nativeContext?: Plan["nativeContext"] }
+
+const OMP_SESSION_MINIMUM = "19.4.2"
+
+/** Canonical paths preserve the identity of case-sensitive Windows directories. */
+export const ompSessionDirectory = (privateRoot: string, canonicalCwd: string): string =>
+  path.join(privateRoot, "omp-sessions", digest(canonicalCwd))
+
+/** Keep OMP's native lookup local to the exact working directory qualified by hprof. */
+const ompSessionScope = Effect.fnUntraced(function*(plan: RunPlan, checked: ForwardedCheck) {
+  if (plan.agent !== "omp") return null
+  const sessions = checked.merges.filter((option) => option.option === "--session-id")
+  if (sessions.length === 0) return null
+  if (sessions.length > 1) return yield* launchError("LAUNCH_ARGS_INVALID", "omp option --session-id may be supplied only once")
+  const context = plan.nativeContext
+  const version = context && "harness" in context && context.harness === "omp" ? context.version.value : null
+  if (version === null || !Bun.semver.satisfies(version, `>=${OMP_SESSION_MINIMUM}`)) {
+    return yield* launchError("LAUNCH_FLAG_REFUSED", `omp --session-id requires OMP ${OMP_SESSION_MINIMUM} or later; selected version: ${version ?? "unknown"}`)
+  }
+  const fs = yield* FileSystem.FileSystem
+  const cwd = yield* fs.realPath(plan.cwd).pipe(Effect.mapError(() => launchError("LAUNCH_NOT_READY", "cannot resolve the OMP session working directory")))
+  return { cwd, directory: ompSessionDirectory(plan.privateRoot, cwd) }
+})
 
 const contributionReadiness = (contribution: LaunchContribution): LaunchError | undefined => {
   if (contribution.readiness.ok) return undefined
@@ -169,16 +195,34 @@ export const launchProfile = <E, R>(
   Effect.gen(function*() {
     const notReady = contributionReadiness(contribution)
     if (notReady) return yield* notReady
-    yield* Effect.fromResult(validateForwarded(plan.agent, forwarded))
+    const checked = yield* Effect.fromResult(checkForwarded(plan.agent, forwarded))
     yield* Effect.fromResult(checkExecutable(contribution.replaceBaseArgs?.executable ?? plan.executable, process.platform))
-    // Preflight the merged argv (e.g. a combined prompt over the argument limit) before any mutation.
-    yield* Effect.fromResult(nativeInvocation(plan, path.join(viewLocation(plan), "generations", plan.id), forwarded, process.platform, contribution))
+    const session = yield* ompSessionScope(plan, checked)
+    const invocationPlan = session === null ? plan : { ...plan, cwd: session.cwd }
+    const base = contribution.replaceBaseArgs
+    const routeIndex = plan.prefixArgs.length
+    // The composed OMP args start with the target's JS entrypoint, if any.
+    // Use the native launch route so a later prompt cannot hoist a subcommand
+    // that would discard the scoped arguments.
+    const namedRoute = session !== null && base && base.args[routeIndex] !== "launch"
+      ? { replaceBaseArgs: { ...base, args: [...base.args.slice(0, routeIndex), "launch", ...base.args.slice(routeIndex)] } }
+      : {}
+    const native = session === null ? contribution : {
+      ...contribution, ...namedRoute,
+      args: [...contribution.args, "--cwd", session.cwd, "--session-dir", session.directory]
+    }
     const root = viewLocation(plan)
+    // Preflight the merged argv (e.g. a combined prompt over the argument limit) before any mutation.
+    yield* Effect.fromResult(nativeInvocation(invocationPlan, path.join(root, "generations", plan.id), forwarded, process.platform, native))
     // One lock hold: apply (adding a generation and repointing if this plan is new, even beside running
     // sessions), then register this session's lease. The child only ever reads its own generation.
     const admit = Effect.gen(function*() {
-      const applied = yield* applyView({ ...plan, generated: [...(plan.generated ?? []), ...contribution.generated] }, replan, { join: true, held: true })
-      return yield* Effect.fromResult(nativeInvocation(plan, applied.generation, forwarded, process.platform, contribution))
+      const applied = yield* applyView({ ...plan, generated: [...(plan.generated ?? []), ...contribution.generated] }, replan, {
+        join: true,
+        held: true,
+        ...(session === null ? {} : { prepareNativeState: safeDirectory(session.directory) })
+      })
+      return yield* Effect.fromResult(nativeInvocation(invocationPlan, applied.generation, forwarded, process.platform, native))
     })
     return yield* withLease(root, admit, (invocation) => Effect.gen(function*() {
       for (const line of contribution.notices ?? []) yield* Console.error(line)

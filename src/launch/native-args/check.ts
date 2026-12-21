@@ -31,6 +31,8 @@ export interface ForwardedCheck {
 }
 
 /** A token the native parser would read as an option rather than a value. */
+const OMP_MODES = new Set(["text", "json", "rpc", "rpc-ui", "acp"])
+
 const OPTION_LIKE = /^--?[A-Za-z?][\w.-]*(=|$)/
 
 const refuse = (agent: AgentId, name: string, reason: string) =>
@@ -58,6 +60,8 @@ export const checkForwarded = (agent: AgentId, args: ReadonlyArray<string>): Res
   const deferred: Array<string> = []
   const unlisted: Array<string> = []
   let subcommand: string | null = null
+  let ompMode: string | undefined
+  let invalidOmpMode = false
   let opaqueFrom = -1
   let positionalSeen = false
   let afterDashDash = false
@@ -98,6 +102,10 @@ export const checkForwarded = (agent: AgentId, args: ReadonlyArray<string>): Res
       }
     }
     if (verdict.class === "refuse") return refuse(agent, name, verdict.reason)
+    if (agent === "omp" && name === "--mode") {
+      ompMode = values[0]
+      invalidOmpMode ||= ompMode === undefined || !OMP_MODES.has(ompMode)
+    }
     if (verdict.class === "merge") {
       merges.push({ option: spec.names[0]!, reason: verdict.reason, ...(verdict.rule !== undefined ? { rule: verdict.rule } : {}), index: i, span, values })
     }
@@ -232,6 +240,10 @@ export const checkForwarded = (agent: AgentId, args: ReadonlyArray<string>): Res
       break
     }
     i += consumedNext
+  }
+  if (merges.some(({ option }) => option === "--session-id") && agent === "omp") {
+    if (invalidOmpMode) return refuse(agent, "--mode", "named sessions require a recognized mode")
+    if (ompMode === "acp") return refuse(agent, "--session-id", "ACP mode does not open named sessions")
   }
   return Result.succeed({ merges, deferred, unlisted, subcommand })
 }
