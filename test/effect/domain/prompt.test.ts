@@ -172,6 +172,34 @@ describe("profile prompt manifest surface", () => {
   })
 })
 
+test("Windows rejects an oversized OMP command line before creating the view", async () => {
+  const f = v2({ text: "x".repeat(40_000) })
+  f.data.targets.omp = { executable: "omp.exe", env: [] }
+  f.save()
+  const p = await plan(f.file, "omp")
+  const contribution = {
+    env: {}, envNames: [], args: [], generated: [], readiness: { ok: true },
+    replaceBaseArgs: { executable: "omp.exe", prefixArgs: [], args: ["launch", "--append-system-prompt", `${"x".repeat(40_000)}\n`] }
+  }
+  const windows = nativeInvocation(p, path.join(p.viewRoot, p.id), [], "win32", contribution)
+  expect(Result.isFailure(windows) && windows.failure.code).toBe("LAUNCH_ARGUMENT_TOO_LARGE")
+  expect(Result.isSuccess(nativeInvocation(p, path.join(p.viewRoot, p.id), [], "linux", contribution))).toBe(true)
+
+  // Bun does not quote an argv value solely because it contains a line feed.
+  const maxTextLength = 32_767 - "omp.exe launch --append-system-prompt \n".length - 1
+  for (const length of [maxTextLength - 1, maxTextLength, maxTextLength + 1]) {
+    const base = { ...contribution.replaceBaseArgs, args: ["launch", "--append-system-prompt", `${"x".repeat(length)}\n`] }
+    const result = nativeInvocation(p, p.viewRoot, [], "win32", { ...contribution, replaceBaseArgs: base })
+    expect(Result.isSuccess(result)).toBe(length <= maxTextLength)
+  }
+
+  const regular = { ...contribution, replaceBaseArgs: { executable: "omp.exe", prefixArgs: [], args: ["--append-system-prompt", "x".repeat(32_690)] } }
+  expect(Result.isSuccess(nativeInvocation(p, p.viewRoot, ["short word"], "win32", regular))).toBe(true)
+  const quoted = ` ${"\\\"".repeat(16)}`
+  const long = nativeInvocation(p, p.viewRoot, [quoted], "win32", regular)
+  expect(Result.isFailure(long) && long.failure.code).toBe("LAUNCH_ARGUMENT_TOO_LARGE")
+})
+
 describe("profile prompt planning", () => {
   test("the plan describes the prompt without its text, and the plan id follows the text", async () => {
     const without = await plan(v2(undefined).file)

@@ -43,6 +43,23 @@ export const TESTED_OMP_VERSIONS: ReadonlyArray<string> = ["19.4.1", "19.4.8", "
 // These releases take the multiline literal path before looking at the filesystem.
 const LITERAL_PROMPT_VERSIONS = new Set(["19.4.1", "19.4.8", "19.4.9", "19.6.1"])
 export const OMP_PROMPT_NOTICE = "hprof: the OMP profile prompt replaces project and user APPEND_SYSTEM.md; OMP's base prompt still applies."
+// CreateProcessW counts the executable, spaces, argv quoting, and the NUL in
+// UTF-16 units. Backslashes are doubled before a literal or closing quote.
+const WINDOWS_COMMAND_LINE_MAX_UNITS = 32_767
+const windowsArgumentUnits = (arg: string): number => {
+  if (arg.length > 0 && !/[ \t"]/.test(arg)) return arg.length
+  let units = arg.length + 2
+  for (const [escaped] of arg.matchAll(/\\*(?:"|$)/g)) units += escaped.length
+  return units
+}
+const windowsCommandLineUnits = (executable: string, args: ReadonlyArray<string>): number =>
+  windowsArgumentUnits(executable) + 1 + args.reduce((total, arg) => total + 1 + windowsArgumentUnits(arg), 0)
+
+export const ompWindowsCommandLineIssue = (executable: string, args: ReadonlyArray<string>): string | null =>
+  windowsCommandLineUnits(executable, args) > WINDOWS_COMMAND_LINE_MAX_UNITS
+    ? `the OMP command line exceeds ${WINDOWS_COMMAND_LINE_MAX_UNITS} UTF-16 units on Windows; shorten the profile prompt or forwarded arguments`
+    : null
+
 export const OMP_OVERLAY_FILE = "hprof-omp.yml"
 /** First positional words OMP treats as subcommands, aliases included (cli-commands.ts at v19.4.1 through v19.4.9); never forwarded. */
 export const OMP_SUBCOMMANDS: ReadonlyArray<string> = [
@@ -64,7 +81,7 @@ export const OmpContextPolicy = Schema.Struct({
 }).annotate({ message: "OMP native context: expected object" })
 export type OmpContextPolicy = typeof OmpContextPolicy.Type
 
-export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED", "OMP_PROMPT_UNQUALIFIED", "OMP_PROMPT_TOO_LARGE"])
+export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED", "OMP_PROMPT_UNQUALIFIED", "OMP_PROMPT_TOO_LARGE", "LAUNCH_ARGUMENT_TOO_LARGE"])
 export class OmpContextError extends Schema.TaggedError<OmpContextError>()("OmpContextError", {
   code: OmpContextCode,
   message: Schema.String
@@ -103,7 +120,7 @@ const LIMITS = [
   "Grants are qualified at launch with `omp skill list` in the same context: a granted name that OMP would not load (ignoredSkills, disabled skill:<name>, skills.enabled=false) or would resolve to a non-canonical copy refuses the launch.",
   "Not curated: extensions, MCP servers, rules, context files and direct file reads remain OMP's ordinary behaviour; requested MCP selection is refused for OMP.",
   "Profile prompt: passed as literal text on qualified OMP versions. It replaces project and user APPEND_SYSTEM.md; the OMP base prompt still applies. A forwarded --append-system-prompt is refused.",
-  "Tested on OMP 19.4.1 (darwin-arm64, published package matching tag v19.4.1) and on 19.4.8 and 19.4.9 (linux-x64, installed binary); other versions are launched but unverified. By-name loading under the filter was measured on Linux x86_64 at 19.4.8 and 19.4.9 (a filtered-out skill:// read is refused); it is not covered by the test suite because it needs a model request."
+  "Tested on OMP 19.4.1 (darwin-arm64, published package matching tag v19.4.1) and on 19.4.8 and 19.4.9 (linux-x64, installed binary); ordinary launches on other versions have unverified skill curation. By-name loading under the filter was measured on Linux x86_64 at 19.4.8 and 19.4.9 (a filtered-out skill:// read is refused); it is not covered by the test suite because it needs a model request."
 ]
 
 const blocked = (reason: string): Readiness => `blocked:${reason}`
@@ -115,8 +132,8 @@ export const describeOmpContext = (input: {
 }): OmpContextDescription => {
   const names = input.grants.map((g) => g.name)
   const duplicate = names.find((name, i) => names.indexOf(name) !== i)
-  // The version is reported, never a gate (native/versions.ts).
-  const versionNote = untestedVersionNote("OMP", input.version, TESTED_OMP_VERSIONS)
+  const versionNote = untestedVersionNote("OMP", input.version, TESTED_OMP_VERSIONS,
+    "ordinary launches can proceed with unverified skill curation. A profile prompt requires separate version qualification.")
   const gates: ReadonlyArray<Readiness> = [
     input.mcpRequested.length > 0 ? blocked("omp-mcp-unsupported") : "ready",
     duplicate !== undefined ? blocked("omp-grant-name-duplicate") : "ready"
@@ -171,7 +188,9 @@ export const ompLaunchContribution = (
       }
       return Result.succeed({
         executable: target.executable,
-        args: [...target.prefixArgs, "--config", { generated: OMP_OVERLAY_FILE }, description.filter, ...promptArgs],
+        // Explicit launch keeps OMP from hoisting a forwarded prompt word into
+        // a different subcommand and dropping the curated launch flags.
+        args: [...target.prefixArgs, ...(prompt === undefined ? [] : ["launch"]), "--config", { generated: OMP_OVERLAY_FILE }, description.filter, ...promptArgs],
         generated: [],
         env: {},
         envNames: []

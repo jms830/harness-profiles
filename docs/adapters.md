@@ -4,7 +4,7 @@ Identity, skill selection and MCP are separate dimensions. A row claims only wha
 
 ## Harness versions
 
-hprof is never the version gate. The versions listed in each row are the tested set, not an allowlist: any installed version, older or newer, launches with the same curation. When the version is outside the tested set, or `<executable> --version` can't be read, the plan lists it as a limitation and the launch writes one line to stderr before the child starts:
+The listed harness versions are the tested set for ordinary launches. An untested installed version can launch with the same curation, which is unverified on that version. Features with separate qualification can require a known version. For example, OMP accepts a profile prompt on 19.4.1, 19.4.8, 19.4.9 and 19.6.1. When the version is outside the tested set, or `<executable> --version` can't be read, the plan lists it as a limitation and the launch writes one line to stderr before the child starts:
 
 ```
 hprof: Claude Code 2.1.340 is not a tested version (tested: 2.1.74, 2.1.178, 2.1.333, 2.1.337); hprof launches it anyway and its curation is unverified on this version.

@@ -41,7 +41,7 @@
 **Plan.** `nativeContext` (`harness: "omp"`) carries:
 - `grants`: frontmatter names;
 - `filter`: `--skills=<names>`, or `--no-skills` when nothing is granted, because an empty `--skills=` means no filter;
-- the overlay description, the qualification step, the version gate (`omp --version` with a throwaway HOME; untested or unknown is refused), `selection: "degraded"` and limitations.
+- the overlay description, the qualification step, the version report (`omp --version` with a throwaway HOME; ordinary launches can use untested or unknown versions), `selection: "degraded"` and limitations.
 
 Requested MCP selection is refused (`OMP_MCP_UNSUPPORTED`). Duplicate granted names are refused (`OMP_GRANT_NAME_DUPLICATE`). Capability: v2 gets `ompV2Capability` (`degraded`, launch); v1 keeps the v0.1 descriptor-only label (plan parity).
 
@@ -53,11 +53,14 @@ Requested MCP selection is refused (`OMP_MCP_UNSUPPORTED`). Duplicate granted na
 Forwarding allowlist: `--model`, `--thinking`, `--mode`, `--session-id` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume`, `--append-system-prompt`, `--system-prompt` and all OMP subcommands.
 
 **Profile prompt.** hprof passes `prompt.omp` or the shared `prompt` as one literal
-`--append-system-prompt`. OMP 19.4.1, 19.4.8, 19.4.9 and 19.6.1 treat arguments
+`--append-system-prompt` on the explicit `omp launch` route. This keeps forwarded
+prompt text from being dispatched as a native subcommand. OMP 19.4.1, 19.4.8, 19.4.9 and 19.6.1 treat arguments
 containing a line feed as text before attempting file lookup. hprof appends a
 newline to single-line values and refuses prompt delivery on other versions.
-The launch does not open additional prompt files or expand imports. A forwarded
+OMP neither looks up a file nor expands imports for this profile prompt argument.
+Its ordinary discovery of other prompt sources still applies. A forwarded
 `--append-system-prompt` remains refused because OMP uses the last occurrence.
+The version probe must return a single OMP version record.
 
 OMP gives the argument precedence over the project's and user's
 `APPEND_SYSTEM.md`. The OMP base prompt still applies. hprof prints a notice
@@ -100,5 +103,7 @@ prompt. `--no-session` keeps a run ephemeral. Forwarded `--cwd`, `--session-dir`
 - Hidden-skill prompt semantics beyond the command list.
 - Direct file reads are outside curation.
 - Plugin- and registry-installed skill shadows: precedence is source-read only, and qualification still compares realpaths.
-- Other OMP versions or platforms: only 19.4.1 on darwin-arm64 and 19.4.8/19.4.9 on linux-x64 are qualified, and every new OMP release is refused until someone reruns the probe and tests.
+- Skill curation was tested on OMP 19.4.1 on darwin-arm64 and 19.4.8/19.4.9 on linux-x64.
+  Ordinary launches can proceed on other versions with unverified curation. The profile prompt
+  requires OMP 19.4.1, 19.4.8, 19.4.9 or 19.6.1.
 - Windows.

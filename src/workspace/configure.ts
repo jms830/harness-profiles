@@ -6,12 +6,13 @@ import * as path from "node:path"
 import { fromPlatformError } from "../domain/errors.ts"
 import { applyBindings, PROMPT_SLOTS, validateBindings } from "../domain/bindings.ts"
 import { AgentIds, loadManifest, validateManifestData, type AgentId, type Manifest } from "../domain/manifest.ts"
-import { capabilityFor, planProfile, viewContext } from "../domain/plan.ts"
+import { capabilityFor, planProfile, viewContext, type Plan } from "../domain/plan.ts"
 import { resolveProfile } from "../domain/skills.ts"
 import { removeView } from "../views/transactions.ts"
 import { approved, commitChanges, fail, jsonText, previewId, readJson, verifyChanges, type Change } from "./files.ts"
 import { digest } from "../domain/paths.ts"
 import { validatePortable } from "./portable.ts"
+import { OMP_OVERLAY_FILE, ompOverlay } from "../native/omp/context.ts"
 import { resolvePiPolicy } from "../native/pi/context.ts"
 import { previewRegistration } from "./registration.ts"
 
@@ -130,13 +131,23 @@ export const previewConfiguration = Effect.fnUntraced(function*(file: string, pr
   return { ...result, previewId: previewId({ changes, profiles, sharedChanged, registration, register }) }
 }, Effect.mapError((e) => isPlatformError(e) ? fromPlatformError(e) : e))
 
+/** Ignore routing identity and the generation path derived from it. */
+const nativePlanInputs = ({ id, manifestFingerprint: _fingerprint, ...plan }: Plan) => {
+  if (plan.agent !== "omp" || plan.generated === undefined) return plan
+  const generationOverlay = ompOverlay(path.join(plan.viewRoot, id, "skills"))
+  const generated = plan.generated.map((file) => file.relative === OMP_OVERLAY_FILE && file.content === generationOverlay
+    ? { ...file, content: ompOverlay(path.join(plan.viewRoot, "<generation>", "skills")) }
+    : file)
+  return { ...plan, generated }
+}
+
 /** Routing metadata and unrelated targets do not change an existing native view. Never touch it. */
 const sameNativePlan = Effect.fnUntraced(function*(original: Manifest, candidate: Manifest, profile: string, agent: AgentId) {
   if (!candidate.data.profiles[profile] || !candidate.data.targets[agent]) return false
   const mode = capabilityFor(original.data.version, agent).selection === "strict" ? "strict" : "degraded"
-  const { id: oldId, manifestFingerprint: oldFingerprint, ...before } = yield* planProfile(original, profile, agent, mode)
-  const { id: newId, manifestFingerprint: newFingerprint, ...after } = yield* planProfile(candidate, profile, agent, mode)
-  return JSON.stringify(before) === JSON.stringify(after)
+  const before = yield* planProfile(original, profile, agent, mode)
+  const after = yield* planProfile(candidate, profile, agent, mode)
+  return JSON.stringify(nativePlanInputs(before)) === JSON.stringify(nativePlanInputs(after))
 }, Effect.orElseSucceed(() => false))
 
 export const applyConfiguration = Effect.fnUntraced(function*(preview: Effect.Success<ReturnType<typeof previewConfiguration>>, expected: string) {

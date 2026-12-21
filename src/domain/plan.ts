@@ -318,6 +318,7 @@ export const planProfile = Effect.fnUntraced(function*(manifest: Manifest, profi
     : undefined
   const omp = manifest.data.version === 2 && agent === "omp" && mode !== "describe"
     ? yield* composeOmp({
+      viewRoot: context.viewRoot,
       target: { executable: target.executable, prefixArgs: target.prefixArgs ?? [] },
       grants: selection.selected.map((skill) => ({ name: skill.name, id: skill.id, path: skill.path })),
       mcp: mcpSelected ?? [],
