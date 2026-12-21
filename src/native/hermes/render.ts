@@ -180,7 +180,12 @@ const parseHermesYaml = (text: string): unknown => {
   // Keep the timestamp spelling so profile lists can use Python's conversion.
   visit(document, {
     Scalar(_, node) {
-      if (node.value instanceof Date && node.source !== undefined) node.value = new HermesTimestamp(node.source)
+      const source = node.source
+      if (!(node.value instanceof Date) || source === undefined) return
+      // The YAML package also accepts unpadded bare dates that Hermes's
+      // implicit timestamp resolver leaves as text.
+      const unpaddedDate = node.tag === undefined && source.length < 10 && /^\d{4}-\d{1,2}-\d{1,2}$/.test(source)
+      node.value = unpaddedDate ? source : new HermesTimestamp(source)
     }
   })
   return document.toJS()

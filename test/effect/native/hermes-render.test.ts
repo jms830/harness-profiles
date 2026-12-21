@@ -107,6 +107,20 @@ describe("hprof render hermes", () => {
     expect(distinct.diff.externalDirs.remove).toMatchObject([{ raw: `${date} 00:00:00+00:00`, kind: "missing" }])
   })
 
+  test("an unpadded bare date remains literal in skill names and lists", () => {
+    const name = "2026-2-3"
+    const w = fresh({ granted: [name] })
+    const bundle = path.join(w.hermes, name)
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), `---\nname: ${name}\ndescription: fixture\n---\n`)
+    w.manifest.sources.authored.root = w.hermes
+    fs.writeFileSync(w.file, JSON.stringify(w.manifest))
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${name}]\n  disabled: [${name}]\n`)
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name, mountedNow: true, afterApply: "disabled" })
+    expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
+  })
+
   test("numeric list entries match numeric skill names and mount paths", () => {
     const w = fresh({ granted: ["123"] })
     const bundle = path.join(w.hermes, "123")
