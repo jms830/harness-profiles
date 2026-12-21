@@ -58,6 +58,7 @@ export const checkForwarded = (agent: AgentId, args: ReadonlyArray<string>): Res
   const deferred: Array<string> = []
   const unlisted: Array<string> = []
   let subcommand: string | null = null
+  let ompMode: string | undefined
   let opaqueFrom = -1
   let positionalSeen = false
   let afterDashDash = false
@@ -98,6 +99,7 @@ export const checkForwarded = (agent: AgentId, args: ReadonlyArray<string>): Res
       }
     }
     if (verdict.class === "refuse") return refuse(agent, name, verdict.reason)
+    if (agent === "omp" && name === "--mode") ompMode = values[0]
     if (verdict.class === "merge") {
       merges.push({ option: spec.names[0]!, reason: verdict.reason, ...(verdict.rule !== undefined ? { rule: verdict.rule } : {}), index: i, span, values })
     }
@@ -232,6 +234,9 @@ export const checkForwarded = (agent: AgentId, args: ReadonlyArray<string>): Res
       break
     }
     i += consumedNext
+  }
+  if (ompMode === "acp" && merges.some(({ option }) => option === "--session-id")) {
+    return refuse(agent, "--session-id", "ACP mode does not open named sessions")
   }
   return Result.succeed({ merges, deferred, unlisted, subcommand })
 }

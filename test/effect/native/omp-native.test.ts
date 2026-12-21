@@ -273,6 +273,17 @@ describe("hprof run: scoped OMP session IDs", () => {
     }
   })
 
+  test("ACP mode refuses a named session before applying a view", () => {
+    const w = setup("19.4.2")
+    const attempted = w.runCli("--session-id", sessionId, "--mode", "rpc", "--mode", "acp")
+    expect(attempted.exitCode).not.toBe(0)
+    expect(attempted.stderr.toString()).toContain("ACP mode does not open named sessions")
+    expect(fs.existsSync(path.join(w.root, "state"))).toBe(false)
+
+    expect(w.runJson("--mode", "acp", "--mode", "rpc", "--session-id", sessionId)).toMatchObject({ id: sessionId, resumed: false })
+    expect(w.runJson("--session-id", sessionId, "--", "--mode", "acp")).toMatchObject({ id: sessionId, resumed: true })
+  })
+
   test("ambiguous and malformed session selectors are rejected without creating a view", () => {
     const w = setup("19.6.1")
     for (const args of [

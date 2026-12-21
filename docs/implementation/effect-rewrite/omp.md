@@ -74,7 +74,7 @@ to start or resume a named session for the current hprof profile and canonical
 working directory. hprof supplies OMP's explicit working directory and local
 session directory so OMP's automatic lookup cannot reopen a session from another
 project. Unknown and older versions refuse the option before creating the session
-directory. Ordinary launches continue to use OMP's own session location.
+directory. ACP mode also refuses the option because it creates its own session IDs. Ordinary launches continue to use OMP's own session location.
 
 Named sessions live under the profile's private native root in
 `omp-sessions/<working-directory digest>`. The path persists across generations
