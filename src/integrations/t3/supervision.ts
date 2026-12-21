@@ -17,7 +17,7 @@
  * - hook version: the file's sha256 must be a reviewed rendering in {@link REVIEWED_T3_HOOKS} for
  *   the bound Pi version. Unknown, tampered or truncated bytes refuse readiness.
  * - thread and MCP: `T3CODE_THREAD_ID` is required; `T3_MCP_URL`/`T3_MCP_BEARER_TOKEN` come as a
- *   pair or not at all. Selected profile MCP servers are kept unless their Pi namespace collides
+ *   pair or not at all. `T3_MCP_BROWSER_TOOLS` (`0`/`1`, prompt text only) is kept with the pair. Selected profile MCP servers are kept unless their Pi namespace collides
  *   with T3's (`mcp__t3_code__`, normalized) or they claim T3's endpoint/credential.
  *
  * Then the REVIEWED public bytes (not the incoming file) are written read-only into the private
@@ -40,6 +40,7 @@ import * as path from "node:path"
 import { inside, isSingleLineText } from "../../domain/paths.ts"
 import { configValueParts, type SelectedMcpServer } from "../../native/pi/mcp.ts"
 import { T3_PI_HOOK_886F8E20 } from "./supervision-hook-886f8e20.ts"
+import { T3_PI_HOOK_99D6D45F } from "./supervision-hook-99d6d45f.ts"
 
 export const T3_HOOK_FILENAME = "pi-t3-mcp-extension.ts"
 /** Private subdirectory of the invocation root holding the verified hook copy. */
@@ -50,6 +51,8 @@ export const T3_ENV = {
   hookPath: "T3_PI_MCP_EXTENSION_PATH",
   mcpUrl: "T3_MCP_URL",
   mcpToken: "T3_MCP_BEARER_TOKEN",
+  /** Hook-read prompt toggle (`0`/`1`) that T3 sets alongside its MCP endpoint; it only adds browser guidance text. */
+  browserTools: "T3_MCP_BROWSER_TOOLS",
   threadId: "T3CODE_THREAD_ID"
 } as const
 
@@ -80,6 +83,13 @@ export const REVIEWED_T3_HOOKS: ReadonlyArray<T3HookCompatibility> = [{
   renderedSha256: "0c8652b3bb5bb88c368ff7736c5dd06b7cdba74d42e82ebb598080412eb6bf0e",
   piVersions: ["1.4.0"],
   source: T3_PI_HOOK_886F8E20
+}, {
+  id: "t3-99d6d45f/pi-1.4.0",
+  t3Commit: "99d6d45f770c4c3a0be349919c6be9fa1b1523df",
+  templateSourceSha256: "1abbb113fa64ca13d7634b3181d71eb8f4e4e045bb9a3852ad71cc282dfadf43",
+  renderedSha256: "78e6f8c2b891b4679a713f6285dff62ab959baa83acf619c857fb17b45e1467b",
+  piVersions: ["1.4.0"],
+  source: T3_PI_HOOK_99D6D45F
 }]
 
 export const T3SupervisionCode = Schema.Literals([
@@ -130,7 +140,7 @@ export interface T3Supervision {
   readonly runtimeMode: T3RuntimeMode
   /**
    * The ONLY T3 additions for the child: mode, hook path (= extensionPath), thread id and, when T3
-   * supplied them, MCP endpoint/token. In memory only; never serialize.
+   * supplied them, MCP endpoint/token and the browser-guidance toggle. In memory only; never serialize.
    */
   readonly environment: ReadonlyMap<string, string>
   readonly mcp: "t3-endpoint" | "none"
@@ -140,7 +150,12 @@ export interface T3Supervision {
 }
 
 const MAX_HOOK_BYTES = 1024 * 1024
-const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
+/**
+ * A T3 thread id. Delegated-task threads embed percent-encoded command ids
+ * (`thread:delegated-task:command%3Amcp%3A<uuid>%3Adelegate-task%3A<uuid>`), and nested
+ * delegation encodes again (`%253A`), so well-formed `%XX` escapes are allowed and the bound is generous.
+ */
+const THREAD_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._:~-]|%[0-9A-Fa-f]{2}){0,1023}$/
 const TOKEN = /^[\x21-\x7e]{1,4096}$/
 const T3_ALIAS_NAMESPACE = "mcp__t3_code__"
 
@@ -195,7 +210,7 @@ const checkProfileMcp = (servers: ReadonlyArray<SelectedMcpServer>, t3Endpoint: 
 interface Validated {
   readonly mode: T3RuntimeMode
   readonly threadId: string
-  readonly mcp: { readonly url: string; readonly token: string } | undefined
+  readonly mcp: { readonly url: string; readonly token: string; readonly browserTools: "0" | "1" | undefined } | undefined
   readonly hook: T3HookCompatibility
   readonly root: string
 }
@@ -221,6 +236,8 @@ const validate = (input: T3SupervisionInput): T3SupervisionError | Validated => 
     }
     if (!TOKEN.test(token!)) return refuse("T3_SUPERVISION_MCP_INVALID", `${T3_ENV.mcpToken} is not a bearer token`)
   }
+  const browserTools = present(env, T3_ENV.browserTools)
+  if (browserTools !== undefined && browserTools !== "0" && browserTools !== "1") return refuse("T3_SUPERVISION_MCP_INVALID", `${T3_ENV.browserTools} must be 0 or 1`)
   const collision = checkProfileMcp(input.profileMcpServers, url)
   if (collision) return collision
 
@@ -255,7 +272,7 @@ const validate = (input: T3SupervisionInput): T3SupervisionError | Validated => 
   } catch {
     return refuse("T3_SUPERVISION_PRIVATE_ROOT_UNSAFE", "the invocation root or caller cwd is not accessible")
   }
-  return { mode, threadId, mcp: url === undefined ? undefined : { url, token: token! }, hook, root }
+  return { mode, threadId, mcp: url === undefined ? undefined : { url, token: token!, browserTools }, hook, root }
 }
 
 /** Write the reviewed bytes read-only beneath the root; an existing identical copy is reused (repeat-safe). */
@@ -299,6 +316,7 @@ export const prepareT3Supervision = (input: T3SupervisionInput): Effect.Effect<T
       if (checked.mcp) {
         environment.set(T3_ENV.mcpUrl, checked.mcp.url)
         environment.set(T3_ENV.mcpToken, checked.mcp.token)
+        if (checked.mcp.browserTools !== undefined) environment.set(T3_ENV.browserTools, checked.mcp.browserTools)
       }
       const { source: _bytes, ...compatibility } = checked.hook
       return {

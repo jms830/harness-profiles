@@ -53,6 +53,8 @@ The pilot ran on 2026-12-08 in an isolated scratch Git project on T3 **0.1.15-ni
 
 Scratch `.omx` artifacts included a title-task record containing the pilot thread title, consistent with the unchanged application's title helper. That helper's model was not established; the exact-model assertion above covers actual persisted hprof assistant responses, not all internal application helpers. Runtime artifacts were preserved and not committed. No old provider row, default or legacy thread was edited by the agent.
 
+**Delegated-task rerun (2026-12-17).** T3 **0.1.17-nightly.20261215** shipped a new Pi permission hook, and hprof refused it as unreviewed until the hook was pinned (`T3_SUPERVISION_HOOK_UNKNOWN`). With the pinned hook, a real delegated task through the same `ui-expert/pi` row started and returned its marker. On this evidence the ordinary `pi` variant's runtime qualification flag was set: preparation no longer reports `live-pilot-unexecuted` for `pi` rows, and a `pi` row is creatable once its facade is installed exactly. `claude-bridge` rows keep both of their blockers.
+
 **Still untested live:** cold backend-process restart/resume, MCP-specific negative control, canonical skill membership/content changes, full registry/36-row rollout and all real Bridge sessions. No safe native UI control for cold restart was found; no backend process was killed or private API used to manufacture that result. The Bridge policy refusal remains unchanged. The A01–A34 section below continues to describe source evidence, not blanket live acceptance.
 
 ## Binding requirements → production seams

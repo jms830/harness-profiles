@@ -90,8 +90,10 @@ check("plan resolves complete YAML frontmatter and selected MCP only; creates no
 check("typed value-safe errors: malformed YAML and secret-bearing MCP", () => {
   const bad = structuredClone(manifest); bad.sources.authored.root = path.join(root, "bad")
   const badFile = path.join(root, "bad.json"); fs.writeFileSync(badFile, JSON.stringify({ ...bad, base: [], profiles: { dev: { ...bad.profiles.dev, add: [] } } }))
+  // An unselected malformed bundle is skipped with a typed warning, not a failure.
   const r = hprof(["validate", badFile, "--json"])
-  assert(r.status === 1 && JSON.parse(r.stderr).error.code === "SKILL_FRONTMATTER" && r.stdout === "", `${r.status} ${r.stderr}`)
+  const warning = r.status === 0 ? JSON.parse(r.stderr).warning : undefined
+  assert(warning?.code === "SKILL_BUNDLE_SKIPPED" && warning.message.includes("SKILL_FRONTMATTER"), `${r.status} ${r.stderr}`)
   const secret = "sk-test-0000000000000000"
   const leaky = structuredClone(manifest); leaky.mcp.servers.other.headers = { Authorization: `Bearer ${secret}` }
   const leakyFile = path.join(root, "leaky.json"); fs.writeFileSync(leakyFile, JSON.stringify(leaky))
