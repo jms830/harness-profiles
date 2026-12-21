@@ -519,6 +519,29 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.diff.externalDirs.remove).toEqual([{ raw: external, kind: "unresolved", names: [], incomplete: true }])
     expect(r.negativeControls).toMatchObject([{ raw: external, finding: expect.stringContaining("exposure is unknown") }])
+    const visible = path.join(external, "visible")
+    fs.mkdirSync(visible)
+    fs.writeFileSync(path.join(visible, "SKILL.md"), "---\nname: gamma\ndescription: visible fixture\n---\n")
+    const partial = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(partial.diff.externalDirs.remove).toEqual([{ raw: external, kind: "store", names: ["gamma"], incomplete: true }])
+    expect(partial.negativeControls[0].finding).toMatch(/at least 1.*A1 violation.*full exposure is unknown/)
+  })
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("inaccessible child directories report unknown external exposure", () => {
+    const w = fresh()
+    const external = path.join(w.root, "external")
+    const child = path.join(external, "restricted")
+    fs.mkdirSync(child, { recursive: true })
+    fs.writeFileSync(path.join(child, "SKILL.md"), "---\nname: alpha\ndescription: unreadable fixture\n---\n")
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), stringifyYaml({ skills: { external_dirs: [external] } }))
+    fs.chmodSync(child, 0)
+    try {
+      const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.diff.externalDirs.remove).toEqual([{ raw: external, kind: "unresolved", names: [], incomplete: true }])
+      expect(r.negativeControls).toMatchObject([{ raw: external, finding: expect.stringContaining("exposure is unknown") }])
+    } finally {
+      fs.chmodSync(child, 0o700)
+    }
   })
 
   test("only regular SKILL.md files contained within their own bundles count", () => {

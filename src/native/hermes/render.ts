@@ -166,16 +166,25 @@ const isDir = (fs: FileSystem.FileSystem, p: string) =>
   fs.stat(p).pipe(Effect.map((s) => s.type === "Directory"), Effect.orElseSucceed(() => false))
 
 const inspectSkillMarker = Effect.fnUntraced(function*(fs: FileSystem.FileSystem, real: string) {
-  const target = yield* fs.realPath(path.join(real, "SKILL.md")).pipe(Effect.orElseSucceed(() => null))
-  const info = target === null ? null : yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
-  const outsideBundle = target !== null && info?.type === "File" && !inside(real, target)
-  return { target: info?.type === "File" && !outsideBundle ? target : null, isDirectory: info?.type === "Directory", outsideBundle }
+  const resolved = yield* Effect.result(fs.realPath(path.join(real, "SKILL.md")))
+  if (Result.isFailure(resolved)) {
+    return { target: null, isDirectory: false, incomplete: resolved.failure.reason._tag !== "NotFound" }
+  }
+  const info = yield* Effect.result(fs.stat(resolved.success))
+  if (Result.isFailure(info)) {
+    return { target: null, isDirectory: false, incomplete: info.failure.reason._tag !== "NotFound" }
+  }
+  const outsideBundle = info.success.type === "File" && !inside(real, resolved.success)
+  return {
+    target: info.success.type === "File" && !outsideBundle ? resolved.success : null,
+    isDirectory: info.success.type === "Directory",
+    incomplete: outsideBundle
+  }
 })
 
 const readCatalogName = Effect.fnUntraced(function*(fs: FileSystem.FileSystem, target: string | null, folder: string) {
   if (target === null) return null
-  const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
-  if (body === null) return null
+  const body = yield* fs.readFileString(target)
   // Python reads UTF-8 without the BOM and normalizes newlines before
   // slicing 4,000 Unicode characters from the body.
   const normalized = body.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
@@ -189,7 +198,7 @@ export const inspectHermesGrants = Effect.fnUntraced(function*(grants: ReadonlyA
   const fs = yield* FileSystem.FileSystem
   return yield* Effect.forEach(grants, (skill) => Effect.gen(function*() {
     const marker = yield* inspectSkillMarker(fs, skill.path)
-    const name = yield* readCatalogName(fs, marker.target, path.basename(skill.path))
+    const name = yield* readCatalogName(fs, marker.target, path.basename(skill.path)).pipe(Effect.orElseSucceed(() => null))
     if (typeof name !== "string") {
       return yield* renderError("RENDER_UNREPRESENTABLE", `skill ${skill.id}: Hermes cannot read a catalog name from the canonical bundle`)
     }
@@ -209,17 +218,29 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
   let incomplete = false
   while (stack.length > 0 && visited < WALK_LIMIT) {
     const { dir, ancestors } = stack.pop()!
-    const real = yield* fs.realPath(dir).pipe(Effect.orElseSucceed(() => null))
-    if (real === null || ancestors.some((ancestor) => inside(real, ancestor))) continue
+    const resolved = yield* Effect.result(fs.realPath(dir))
+    if (Result.isFailure(resolved)) {
+      incomplete = true
+      continue
+    }
+    const real = resolved.success
+    if (ancestors.some((ancestor) => inside(real, ancestor))) continue
     visited++
-    const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => [] as Array<string>))
+    const listing = yield* Effect.result(fs.readDirectory(dir))
+    if (Result.isFailure(listing)) {
+      incomplete = true
+      continue
+    }
+    const entries = listing.success
     const hasMarker = entries.includes("SKILL.md")
     const marker = hasMarker ? yield* inspectSkillMarker(fs, real) : null
-    if (marker?.outsideBundle) incomplete = true
+    if (marker?.incomplete) incomplete = true
     // A dangling marker still prunes support directories in Hermes.
     const prunesSupport = marker !== null && !marker.isDirectory
     const folder = path.basename(dir)
-    const declaredName = yield* readCatalogName(fs, marker?.target ?? null, folder)
+    const read = yield* Effect.result(readCatalogName(fs, marker?.target ?? null, folder))
+    if (Result.isFailure(read)) incomplete = true
+    const declaredName = Result.isSuccess(read) ? read.success : null
     if (declaredName !== null) {
       const name = declaredName === FOLDER_ALIASES_ONLY ? folder : declaredName
       const relative = path.relative(root, dir).split(path.sep).join("/") || "."
@@ -231,7 +252,9 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
     for (const entry of [...entries].sort().reverse()) {
       if (EXCLUDED_DIRS.has(entry) || (prunesSupport && SUPPORT_DIRS.has(entry))) continue
       const child = path.join(dir, entry)
-      if (yield* isDir(fs, child)) stack.push({ dir: child, ancestors: chain })
+      const info = yield* Effect.result(fs.stat(child))
+      if (Result.isSuccess(info) && info.success.type === "Directory") stack.push({ dir: child, ancestors: chain })
+      if (Result.isFailure(info) && info.failure.reason._tag !== "NotFound") incomplete = true
     }
   }
   return { skills: [...found.values()].sort((a, b) => a.path.localeCompare(b.path)), incomplete: incomplete || stack.length > 0 }
@@ -615,10 +638,10 @@ export const renderHermes = (input: {
   const keep = desired.filter((p) => current.has(p))
   const add = desired.filter((p) => !current.has(p))
   const negativeControls = facts.externalDirs.flatMap((d) =>
-    d.incomplete
+    d.kind === "store"
+      ? [{ raw: d.raw, finding: `whole-store mount exposes ${d.incomplete ? "at least " : ""}${d.names.length} skill(s) including ungranted and future additions (A1 violation); replace with single-skill mounts${d.incomplete ? ". Its full exposure is unknown because the scan was incomplete" : ""}` }]
+      : d.incomplete
       ? [{ raw: d.raw, finding: "external mount scan was incomplete; its full skill exposure is unknown" }]
-      : d.kind === "store"
-      ? [{ raw: d.raw, finding: `whole-store mount exposes ${d.names.length} skill(s) including ungranted and future additions (A1 violation); replace with single-skill mounts` }]
       : d.kind === "env-reference"
       ? [{ raw: d.raw, finding: "environment reference not evaluated; its exposure is unknown" }]
       : d.kind === "unresolved"
