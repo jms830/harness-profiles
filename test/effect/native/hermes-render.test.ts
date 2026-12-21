@@ -165,9 +165,9 @@ describe("hprof render hermes", () => {
   test("explicit YAML 1.1 floats handle spaces and sexagesimal integers", () => {
     const w = fresh()
     const config = path.join(w.hermes, "config.yaml")
-    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", !!float "1:20e-1", !!float ".iNf", !!int " 010 ", 0_]\n')
+    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", !!float "1:20e-1", !!float ".iNf", !!int " 010 ", 0_, !!int "0x FF", !!int "0o 17", !!int "0b 10"]\n')
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "62.0", "inf", "10", "0"])
+    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "62.0", "inf", "10", "0", "255", "15", "2"])
     fs.writeFileSync(config, 'skills:\n  external_dirs: [!!int "0:10"]\n')
     expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
   })
@@ -246,14 +246,27 @@ describe("hprof render hermes", () => {
   test("loader rejection of a mapping key also leaves the current config unresolved", () => {
     const w = fresh({ granted: ["alpha"] })
     const config = path.join(w.hermes, "config.yaml")
-    for (const tag of ['!!int "08"', '!!int "1:20"']) {
-      fs.writeFileSync(config, `%YAML 1.2\n---\n${tag}: fixture\nskills:\n  external_dirs: [${JSON.stringify(path.join(w.skills, "alpha"))}]\n`)
+    const mount = `skills:\n  external_dirs: [${JSON.stringify(path.join(w.skills, "alpha"))}]\n`
+    for (const mapping of [
+      '!!int "08": fixture',
+      '!!int "1:20": fixture',
+      '!!int "1:20": first\n!!int "1:30": second',
+      "10: first\n010: second",
+      "!!float 10: first\n010: second"
+    ]) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\n${mapping}\n${mount}`)
       const args = ["render", w.file, "dev", "hermes", "--target", w.hermes]
       const r = json(hprof(...args, "--json"))
       expect(r.grants[0]).toMatchObject({ mountedNow: null, afterApply: "unresolved-config" })
       expect(r.diff.changed).toBeNull()
       expect(hprof(...args, "--diff").stdout).toContain("semantic): unresolved")
     }
+    fs.writeFileSync(config, `%YAML 1.2\n---\n8: first\n010: second\n${mount}`)
+    const fallback = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(fallback.diff.changed).toBe(false)
+    expect(fallback.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
+    fs.writeFileSync(config, `%YAML 1.2\n---\n1: first\ntrue: second\n${mount}`)
+    expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
   })
 
   test("loader-dependent binary-like paths and booleans are unresolved in YAML 1.2", () => {

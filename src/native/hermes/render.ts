@@ -68,6 +68,14 @@ const decimalInteger = (source: string): bigint => {
   return BigInt(value)
 }
 
+const radixInteger = (source: string, prefix: string): bigint => {
+  const value = source.trim()
+  const digits = value.replace(/^[+-]/, "")
+  const prefixed = digits.slice(0, 2).toLowerCase() === prefix ? digits : prefix + digits
+  const magnitude = BigInt(prefixed)
+  return value.startsWith("-") ? -magnitude : magnitude
+}
+
 /** Numeric constructors for the YAML 1.1/1.2 modes of Hermes's pinned ruamel loader. */
 const hermesInteger = (source: string, yaml11: boolean): bigint => {
   const cleaned = source.replaceAll("_", "")
@@ -75,7 +83,7 @@ const hermesInteger = (source: string, yaml11: boolean): bigint => {
   const value = cleaned.replace(/^[+-]/, "")
   let magnitude: bigint
   if (/^0[box]/.test(value)) {
-    magnitude = BigInt(value.trimEnd())
+    magnitude = radixInteger(value.slice(2), value.slice(0, 2))
   } else if (yaml11 && value.startsWith("0")) {
     // A leading zero selects octal before the sexagesimal branch.
     magnitude = BigInt(`0o${value.trimEnd()}`)
@@ -125,8 +133,17 @@ const numericTag = (tag: ScalarTag): ScalarTag => ({
   }
 })
 
+const yamlKeyValue = (value: unknown): unknown => {
+  if (typeof value === "boolean") return value ? 1n : 0n
+  if (value instanceof HermesFloat) return Number.isInteger(value.value) ? BigInt(value.value) : value.value
+  return value
+}
+
 const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
   version: "1.1", logLevel: "silent", merge: true,
+  // In Python a boolean or integral float can collide with an integer key.
+  uniqueKeys: (a, b) => a === b || (isScalar(a) && isScalar(b) &&
+    a.value !== REJECTED_NUMERIC_TAG && yamlKeyValue(a.value) === yamlKeyValue(b.value)),
   customTags: (tags) => {
     const yaml11 = tags.some((tag) => typeof tag !== "string" && tag.tag === YAML_INT_TAG && tag.format === "TIME")
     const integer = numericTag({
@@ -234,49 +251,54 @@ class HermesLoaderDependent {
   constructor(readonly source: string, readonly values: ReadonlyArray<unknown>) {}
 }
 
-const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown; configMayRecover: boolean } => {
-  const document = parseDocument(text, HERMES_YAML_OPTIONS)
-  if (document.errors.length > 0 || document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")) {
-    throw new Error("invalid Hermes YAML")
-  }
-  let configMayRecover = false
-  const compare = compareLoaders && document.directives?.yaml.version === "1.2"
+const yamlLoaderFacts = (document: ReturnType<typeof parseDocument>) => {
+  const scalars = new Map<number, unknown>()
+  let rejectedNumeric = false
   visit(document, {
+    Scalar(_, node) {
+      if (node.range) scalars.set(node.range[0], node.value)
+      if (node.value === REJECTED_NUMERIC_TAG) rejectedNumeric = true
+    }
+  })
+  const tagWarning = document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")
+  return {
+    scalars,
+    valid: !rejectedNumeric && !tagWarning && document.errors.length === 0,
+    duplicateOnly: !rejectedNumeric && !tagWarning && document.errors.length > 0 &&
+      document.errors.every((error) => error.code === "DUPLICATE_KEY")
+  }
+}
+
+const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown; configMayRecover: boolean } => {
+  const pure = parseDocument(text, HERMES_YAML_OPTIONS)
+  const pureFacts = yamlLoaderFacts(pure)
+  if (!compareLoaders || pure.directives?.yaml.version !== "1.2") {
+    if (!pureFacts.valid) throw new Error("invalid Hermes YAML")
+    return { value: pure.toJS(), configMayRecover: false }
+  }
+
+  // The pure loader honors the directive. The C loader uses YAML 1.1
+  // constructors, including when deciding whether two map keys match.
+  const legacy = parseDocument(text, { ...HERMES_YAML_OPTIONS, schema: "yaml-1.1" })
+  const legacyFacts = yamlLoaderFacts(legacy)
+  if (!pureFacts.valid && !legacyFacts.valid) throw new Error("invalid Hermes YAML")
+  // A native duplicate-key exception takes the C-to-pure YAML error fallback.
+  if (legacyFacts.duplicateOnly) return { value: pure.toJS(), configMayRecover: false }
+  const selected = pureFacts.valid ? pure : legacy
+  visit(selected, {
     Scalar(_, node, ancestors) {
-      const source = node.source
-      if (source === undefined) return
-      const value = node.value
-      // With an explicit YAML 1.2 directive Hermes's pure loader follows the
-      // directive, while its C loader can still resolve values as 1.1.
-      if (!compare) {
-        if (value === REJECTED_NUMERIC_TAG) throw new Error("invalid Hermes numeric tag")
-        return
-      }
-      if (node.tag === undefined && node.type !== "PLAIN") return
-      const legacySource = node.tag === undefined ? source
-        : node.tag === "!" ? `! ${JSON.stringify(source)}` : `!<${node.tag}> ${JSON.stringify(source)}`
-      const legacy = parseDocument(legacySource, HERMES_YAML_OPTIONS)
-      if (legacy.errors.length > 0 || !isScalar(legacy.contents)) {
-        if (value === REJECTED_NUMERIC_TAG) throw new Error("invalid Hermes numeric tag")
-        return
-      }
-      const alternate = legacy.contents.value
-      if (value === REJECTED_NUMERIC_TAG || alternate === REJECTED_NUMERIC_TAG) {
-        if (value === alternate) throw new Error("invalid Hermes numeric tag")
-        configMayRecover = true
-      }
       const parent = ancestors.at(-1)
-      if (parent && "key" in parent && parent.key === node) {
-        // Preserve a usable key for the diagnostic view of the file.
-        if (value === REJECTED_NUMERIC_TAG) node.value = alternate
-        return
-      }
+      if (!node.range || node.source === undefined || (parent && "key" in parent && parent.key === node)) return
+      const [offset] = node.range
+      if (!pureFacts.scalars.has(offset) || !legacyFacts.scalars.has(offset)) return
+      const value = pureFacts.scalars.get(offset)
+      const alternate = legacyFacts.scalars.get(offset)
       if (!Object.is(alternate, value) && (typeof alternate !== typeof value || hermesScalarText(alternate) !== hermesScalarText(value))) {
-        node.value = new HermesLoaderDependent(source, [alternate, value])
+        node.value = new HermesLoaderDependent(node.source, [alternate, value])
       }
     }
   })
-  return { value: document.toJS(), configMayRecover }
+  return { value: selected.toJS(), configMayRecover: !pureFacts.valid || !legacyFacts.valid }
 }
 
 const FOLDER_ALIASES_ONLY = Symbol("folder aliases only")
