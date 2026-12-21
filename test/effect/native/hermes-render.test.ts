@@ -118,6 +118,14 @@ describe("hprof render hermes", () => {
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants[0]).toMatchObject({ name: "123", mountedNow: true, afterApply: "disabled" })
     expect(r.diff.changed).toBe(false)
+
+    const floatBundle = path.join(w.hermes, "123.0")
+    fs.mkdirSync(floatBundle)
+    fs.writeFileSync(path.join(floatBundle, "SKILL.md"), "---\nname: other\ndescription: fixture\n---\n")
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "skills:\n  external_dirs: [123.0]\n  disabled: [123.0]\n")
+    const distinct = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(distinct.grants[0]).toMatchObject({ name: "123", mountedNow: false, afterApply: "listed" })
+    expect(distinct.diff.externalDirs.remove).toEqual([{ raw: "123.0", kind: "single-skill", names: ["other"] }])
   })
 
   test.skipIf(process.platform === "win32")("Hermes scans the whole store named by an unquoted timestamp", () => {

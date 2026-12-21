@@ -34,7 +34,7 @@
 import { Effect, FileSystem, Result } from "effect"
 import * as os from "node:os"
 import * as path from "node:path"
-import { parseDocument, stringify as stringifyYaml, visit } from "yaml"
+import { isScalar, parseDocument, stringify as stringifyYaml, visit, type ScalarTag } from "yaml"
 import { inside } from "../../domain/paths.ts"
 import {
   type GrantedSkill,
@@ -50,7 +50,27 @@ import {
 
 export const HERMES_QUALIFIED_VERSION = "1.0.4"
 const HERMES_QUALIFIED_COMMIT = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
-const HERMES_YAML_OPTIONS = { version: "1.1", logLevel: "silent", merge: true } as const
+class HermesFloat {
+  constructor(readonly value: number) {}
+}
+
+const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
+  version: "1.1", logLevel: "silent", merge: true, intAsBigInt: true,
+  // JavaScript uses one numeric type for integers and floats. Hermes's list
+  // conversion distinguishes them, so keep the type selected by the parser.
+  customTags: (tags) => tags.map((tag) => {
+    if (typeof tag === "string" || tag.collection !== undefined || tag.tag !== "tag:yaml.org,2002:float") return tag
+    const wrapped: ScalarTag = {
+      ...tag,
+      resolve(source, onError, options) {
+        const parsed = tag.resolve(source, onError, options)
+        const value = isScalar(parsed) ? parsed.value : parsed
+        return typeof value === "number" ? new HermesFloat(value) : parsed
+      }
+    }
+    return wrapped
+  })
+}
 const EXCLUDED_DIRS = new Set([".git", ".github", ".hub", ".archive", ".curator_backups", ".locks", ".hermes-dist", ".venv", "venv", "node_modules", "site-packages", "__pycache__", ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache"])
 const SUPPORT_DIRS = new Set(["references", "templates", "assets", "scripts"])
 const WALK_LIMIT = 5000
@@ -143,7 +163,7 @@ const nativeName = (text: string, folder: string): CatalogName => {
     const front = parseHermesYaml(yaml)
     if (front === null || typeof front !== "object" || Array.isArray(front)) return folder
     const fields = front as Record<string, unknown>
-    const description = fields.description
+    const description = fields.description instanceof HermesFloat ? fields.description.value : fields.description
     if (Object.hasOwn(fields, "description") && typeof description !== "string") {
       // The catalog uses the first non-heading body line for an empty
       // description. Otherwise the native truncator needs a length and,
@@ -151,7 +171,7 @@ const nativeName = (text: string, folder: string): CatalogName => {
       const length = Array.isArray(description) ? description.length
         : description && typeof description === "object" && Object.getPrototypeOf(description) === Object.prototype
         ? Object.keys(description).length : undefined
-      const empty = description === null || description === false || description === 0 || length === 0
+      const empty = description === null || description === false || description === 0 || description === 0n || length === 0
       const hasFallback = empty && rest.slice(closing.index + closing[0].length).split("\n")
         .some((line) => line.trim() !== "" && !line.trimStart().startsWith("#"))
       if (!hasFallback && (length === undefined || length > CATALOG_DESCRIPTION_LIMIT)) return null
@@ -356,12 +376,24 @@ const hermesTimestampText = (source: string): string => {
   return `${date} ${time}${fractional}${sign}${twoDigits(zoneHour!)}:${zoneMinute}`
 }
 
+const hermesFloatText = (value: number): string => {
+  if (Number.isNaN(value)) return "nan"
+  if (!Number.isFinite(value)) return value < 0 ? "-inf" : "inf"
+  if (Object.is(value, -0)) return "-0.0"
+  const magnitude = Math.abs(value)
+  if (magnitude !== 0 && (magnitude < 1e-4 || magnitude >= 1e16)) {
+    return value.toExponential().replace(/e([+-])(\d)$/, (_, sign: string, digit: string) => `e${sign}0${digit}`)
+  }
+  return Number.isInteger(value) ? `${value}.0` : String(value)
+}
+
 const configList = (value: unknown): ReadonlyArray<unknown> => {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) return [value]
   return value.map((entry) => {
     if (entry instanceof HermesTimestamp) return hermesTimestampText(entry.source)
-    if (typeof entry === "number" && Number.isFinite(entry)) return String(entry)
+    if (entry instanceof HermesFloat) return hermesFloatText(entry.value)
+    if (typeof entry === "bigint") return String(entry)
     if (typeof entry === "boolean") return entry ? "True" : "False"
     if (entry === null) return "None"
     return entry
@@ -435,7 +467,10 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   }
   const otherSkillKeys = Object.entries(skillsCfg)
     .filter(([key]) => !["external_dirs", "disabled", "platform_disabled", "create_dir"].includes(key))
-    .map(([key, value]) => ({ key: safeKey(key), value: typeof value === "boolean" || typeof value === "number" ? value : "<omitted>" as const }))
+    .map(([key, entry]) => {
+      const value = entry instanceof HermesFloat ? entry.value : typeof entry === "bigint" ? Number(entry) : entry
+      return { key: safeKey(key), value: typeof value === "boolean" || typeof value === "number" ? value : "<omitted>" as const }
+    })
     .sort((a, b) => a.key.localeCompare(b.key))
   // Hermes applies exclusions to the logical profile skills path. The walker
   // still resolves each bundle for identity, cycle checks and file containment.
