@@ -86,6 +86,24 @@ describe("hprof render hermes", () => {
     expect(JSON.parse(first.stdout).runtime).toMatchObject({ source: "unrecognized", version: null })
   })
 
+  test("a packaged version stamp takes precedence over placeholder metadata", () => {
+    const w = fresh()
+    const install = path.join(w.root, "install")
+    fs.mkdirSync(install)
+    fs.writeFileSync(path.join(install, "pyproject.toml"), '[project]\nname = "hermes-agent"\nversion = "0.0.0"\n')
+    const runtime = () => json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--runtime", install, "--json")).runtime
+    expect(runtime()).toMatchObject({ version: null, source: "package-metadata", qualified: false })
+    const stamp = {
+      commit: "3158e0779add50282a6fa69e16e4eb2a26a9a623",
+      source: "build", updateMechanism: "external", baseVersion: "1.0.4", displayVersion: "1.0.4", distance: 0
+    }
+    const file = path.join(install, "install-stamp.json")
+    fs.writeFileSync(file, JSON.stringify(stamp))
+    expect(runtime()).toMatchObject({ version: "1.0.4", source: "install-stamp", qualified: true })
+    fs.writeFileSync(file, JSON.stringify({ ...stamp, distance: 1 }))
+    expect(runtime()).toMatchObject({ version: "1.0.4+1", source: "install-stamp", qualified: false })
+  })
+
   test("actionable refusals: relative/missing/unrecognized target, wrong host, strict, invalid YAML, unrepresentable grants", () => {
     const w = fresh()
     const code = (r: ReturnType<typeof hprof>) => {
@@ -213,6 +231,20 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.createDir).toMatchObject({ dir: outside, status: "scanned", count: 1 })
   })
 
+  test.skipIf(process.platform !== "win32")("expands a Windows home-relative create_dir without reading environment references", () => {
+    const w = withCreateDir()
+    const file = path.join(w.hermes, "config.yaml")
+    const config = parseYaml(fs.readFileSync(file, "utf8"))
+    config.skills.create_dir = "~\\agent-skills"
+    fs.writeFileSync(file, stringifyYaml(config))
+    const main = path.resolve(import.meta.dir, "../../../src/main.ts")
+    const result = Bun.spawnSync([process.execPath, main, "render", w.file, "dev", "hermes", "--target", w.hermes, "--json"], {
+      cwd: w.root, env: { ...process.env, HOME: w.hermes, USERPROFILE: w.hermes }, stdout: "pipe", stderr: "pipe"
+    })
+    const r = json({ status: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() })
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
   test("a grant already present in create_dir is not a conflicting copy", () => {
     const w = withCreateDir()
     const file = path.join(w.hermes, "config.yaml")
@@ -226,14 +258,20 @@ describe("hprof render hermes: skills.create_dir tier", () => {
 
   test("reports unknown create_dir precedence when the configuration references the environment", () => {
     const w = withCreateDir()
+    const manifest = JSON.parse(fs.readFileSync(w.file, "utf8"))
+    manifest.base.push("epsilon")
+    fs.writeFileSync(w.file, JSON.stringify(manifest))
     const file = path.join(w.hermes, "config.yaml")
     const config = parseYaml(fs.readFileSync(file, "utf8"))
-    config.skills.create_dir = "${AGENT_SKILLS}"
+    config.skills.create_dir = process.platform === "win32" ? "%AGENT_SKILLS%" : "${AGENT_SKILLS}"
     config.skills.disabled.push("alpha")
     fs.writeFileSync(file, stringifyYaml(config))
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "disabled" })
-    expect(r.grants[1]).toMatchObject({ name: "hermes-agent", afterApply: "unresolved-create-dir" })
+    expect(r.grants.find((grant: { name: string }) => grant.name === "hermes-agent")).toMatchObject({ afterApply: "unresolved-create-dir" })
+    expect(r.grants.find((grant: { name: string }) => grant.name === "epsilon")).toMatchObject({
+      afterApply: "unresolved-create-dir", disabledOnPlatforms: ["telegram"], detail: expect.stringContaining("on telegram")
+    })
     expect(r.createDir).toMatchObject({ dir: null, status: "unresolved", count: null })
   })
 
@@ -360,9 +398,8 @@ describe.skipIf(hermesSkip !== undefined)("real Hermes discovery agrees with the
   test("current config: whole-store mount exposes ungranted skills; applied fragment: predicted grant effects hold", () => {
     const w = fresh()
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json", "--runtime", path.join(os.homedir(), ".local", "bin", "hermes")))
-    // The runtime version is deliberately not asserted: this install's pyproject.toml says 0.0.0 (the
-    // version comes from the release tag) and `~/.local/bin/hermes` is a launcher outside the layout
-    // `hermesRuntime` recognizes, so it reports `unrecognized`. Version sourcing is an open question.
+    // The Git guard identifies the discovery checkout separately from launcher metadata.
+    // A stamped-install fixture above verifies version reporting.
     expect(r.runtime.qualifiedAgainst).toBe("1.0.4")
     // Negative control on the CURRENT config: the store mount really exposes s1/s2 to Hermes.
     const copy = path.join(w.root, "profile-copy")

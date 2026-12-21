@@ -58,7 +58,8 @@ What the render produces:
 Redaction: configured `skills.external_dirs`, `create_dir`, `disabled` and `platform_disabled`
 values may appear in the report. Other
 `skills.*` keys show booleans and numbers only. Other top-level keys appear by name only. The
-version comes from `pyproject.toml` package metadata, never by running `hermes`.
+version comes from an install stamp or `pyproject.toml` package metadata, without running
+Hermes or Git.
 
 **Real native cross-check** (clean installed Hermes v1.0.4 source, verified by Git commit). The test runs Hermes' own
 `tools.skills_tool.find_all_skills` against a disposable **copy** of the fixture profile, with a
@@ -129,8 +130,8 @@ has no binding fields (tested).
 ## Limits
 
 - The Hermes semantics are bounded to v1.0.4 source. Other versions are reported as `unqualified`.
-  The installed v1.0.4 reports `0.0.0` in `pyproject.toml`, so the render currently reports its
-  runtime as unqualified; where the version should come from is an open question.
+  A packaged install stamp takes precedence over package metadata. A source checkout with only a
+  `0.0.0` placeholder and no usable stamp reports an unknown version.
 - MCP selections are not rendered for Hermes or Orca in this slice, and the targets' MCP config is
   not inspected.
 - `platform_disabled` is reported per messaging platform. The CLI discovery context has none.

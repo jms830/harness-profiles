@@ -160,13 +160,21 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
   return [...found.values()].sort((a, b) => a.path.localeCompare(b.path))
 })
 
+const windows = process.platform === "win32"
+const hasPathVariable = (value: string): boolean => value.includes("$") || (windows && /%[^%]+%/.test(value))
+const expandHome = (value: string): string => {
+  if (value === "~") return os.homedir()
+  return value.startsWith("~/") || (windows && value.startsWith("~\\"))
+    ? `${os.homedir()}${path.sep}${value.slice(2)}` : value
+}
+
 /** Resolve symlinks before parent segments, as Hermes does with Path.resolve(). */
 const resolveCreateDir = Effect.fnUntraced(function*(home: string, raw: string) {
   const fs = yield* FileSystem.FileSystem
-  const expanded = raw === "~" ? os.homedir() : raw.startsWith("~/") ? `${os.homedir()}${path.sep}${raw.slice(2)}` : raw
+  const expanded = expandHome(raw)
   const absolute = path.isAbsolute(expanded) ? expanded : `${home}${path.sep}${expanded}`
   const { root } = path.parse(absolute)
-  const separators = process.platform === "win32" ? /[\\/]+/ : /\/+/
+  const separators = windows ? /[\\/]+/ : /\/+/
   let directory = root
   for (const part of absolute.slice(root.length).split(separators)) {
     if (part === "..") {
@@ -222,11 +230,11 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     }
     const raw = entry.trim()
     if (!raw) continue
-    if (raw.includes("$")) {
+    if (hasPathVariable(raw)) {
       externalDirs.push({ raw, resolved: null, kind: "env-reference", names: [] })
       continue
     }
-    const expanded = raw === "~" ? os.homedir() : raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(2)) : raw
+    const expanded = expandHome(raw)
     const absolute = path.isAbsolute(expanded) ? expanded : path.join(home, expanded)
     if (!(yield* isDir(fs, absolute))) {
       externalDirs.push({ raw, resolved: absolute, kind: "missing", names: [] })
@@ -255,7 +263,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   let createDir: CreateDirFact | null = null
   const createRaw = typeof skillsCfg.create_dir === "string" ? skillsCfg.create_dir.trim() : ""
   if (createRaw) {
-    if (createRaw.includes("$")) createDir = { raw: createRaw, resolved: null, status: "unresolved", skills: [] }
+    if (hasPathVariable(createRaw)) createDir = { raw: createRaw, resolved: null, status: "unresolved", skills: [] }
     else {
       const real = yield* resolveCreateDir(home, createRaw)
       if (real !== localReal) {
@@ -284,7 +292,35 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   } satisfies HermesTargetFacts
 })
 
-/** Hermes version from package metadata (pyproject.toml of the install), never by running `hermes`. */
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+const STAMP_UPDATE_MECHANISMS = new Set(["self", "app-installer", "electron-updater", "external", "microsoft-store"])
+
+const installedVersion = Effect.fnUntraced(function*(dir: string) {
+  const fs = yield* FileSystem.FileSystem
+  const file = path.join(dir, "install-stamp.json")
+  const info = yield* fs.lstat(file).pipe(Effect.orElseSucceed(() => null))
+  if (info?.type !== "File" || info.size > 65536n) return null
+  const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
+  let stamp: { commit?: string; updateMechanism?: string; baseVersion?: string; displayVersion?: string; payload?: string; source?: string; distance?: string | number; dirty?: boolean }
+  try {
+    stamp = JSON.parse(text.replace(/^\uFEFF/, ""))
+  } catch {
+    return null
+  }
+  if (!stamp || typeof stamp.commit !== "string" || !/^[a-f0-9]{40}$/i.test(stamp.commit) || /^0+$/.test(stamp.commit)) return null
+  if (!STAMP_UPDATE_MECHANISMS.has(stamp.updateMechanism ?? "") || stamp.payload === "light") return null
+  // Hermes verifies a git stamp against the live checkout. The renderer
+  // cannot attest that comparison without invoking Git.
+  if (stamp.source === "git" && (yield* exists(fs, path.join(dir, ".git")))) return null
+  const version = stamp.displayVersion ?? stamp.baseVersion
+  if (typeof version !== "string" || !VERSION.test(version) || version === "0.0.0") return null
+  const distance = Number(stamp.distance ?? 0)
+  if (!Number.isSafeInteger(distance) || distance < 0) return null
+  if (stamp.dirty && version === stamp.baseVersion) return null
+  return distance > 0 && version === stamp.baseVersion ? `${version}+${distance}` : version
+})
+
+/** Hermes version from the install stamp or package metadata, never by running Hermes or Git. */
 export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undefined) {
   const fs = yield* FileSystem.FileSystem
   if (runtime === undefined) return { path: null, version: null, source: "not-provided" } satisfies RuntimeFacts
@@ -301,7 +337,10 @@ export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undef
   for (const dir of candidates) {
     const text = yield* fs.readFileString(path.join(dir, "pyproject.toml")).pipe(Effect.orElseSucceed(() => ""))
     if (/^name = "hermes-agent"$/m.test(text)) {
-      const version = /^version = "([^"]+)"$/m.exec(text)?.[1] ?? null
+      const stamped = yield* installedVersion(dir)
+      if (stamped !== null) return { path: dir, version: stamped, source: "install-stamp" } satisfies RuntimeFacts
+      const metadata = /^version = "([^"]+)"$/m.exec(text)?.[1]
+      const version = metadata && metadata !== "0.0.0" && VERSION.test(metadata) ? metadata : null
       return { path: dir, version, source: "package-metadata" } satisfies RuntimeFacts
     }
   }
@@ -330,6 +369,7 @@ export interface HermesRender {
     readonly mountedNow: boolean
     readonly afterApply: GrantEffect
     readonly detail?: string
+    readonly disabledOnPlatforms?: ReadonlyArray<string>
   }>
   readonly diff: {
     readonly externalDirs: {
@@ -366,7 +406,7 @@ export const renderHermes = (input: {
 }): HermesRender | RenderError => {
   const { facts, granted } = input
   for (const skill of granted) {
-    if (skill.path.includes("$") || skill.path.startsWith("~")) {
+    if (hasPathVariable(skill.path) || skill.path.startsWith("~")) {
       return renderError("RENDER_UNREPRESENTABLE", `skill ${skill.id}: canonical path would be rewritten by Hermes ~/\${VAR} expansion`)
     }
     if (skill.path === facts.localSkillsDir || skill.path.startsWith(`${facts.localSkillsDir}${path.sep}`)) {
@@ -393,7 +433,7 @@ export const renderHermes = (input: {
       : platforms.length > 0
       ? "disabled-on-platform"
       : "listed"
-    const detail = afterApply === "shadowed-by-local"
+    const effectDetail = afterApply === "shadowed-by-local"
       ? `a profile-local skill claims the name ${skill.name} (local skills/ outranks create_dir and external_dirs)`
       : afterApply === "shadowed-by-create-dir"
       ? `a different skill in skills.create_dir conflicts with this grant by claiming ${skill.name} (create_dir outranks external_dirs)`
@@ -401,10 +441,16 @@ export const renderHermes = (input: {
       ? "skills.create_dir references an environment value; this renderer cannot predict whether it shadows the grant"
       : afterApply === "disabled"
       ? `skills.disabled hides ${skill.name}`
-      : afterApply === "disabled-on-platform"
+      : undefined
+    const platformDetail = platforms.length > 0
       ? `skills.platform_disabled hides ${skill.name} on ${platforms.join(", ")} (only when Hermes runs on that platform)`
       : undefined
-    return { id: skill.id, name: skill.name, path: skill.path, mountedNow: current.has(skill.path), afterApply, ...(detail ? { detail } : {}) }
+    const detail = [effectDetail, platformDetail].filter(Boolean).join(". ")
+    return {
+      id: skill.id, name: skill.name, path: skill.path, mountedNow: current.has(skill.path), afterApply,
+      ...(platforms.length > 0 ? { disabledOnPlatforms: platforms } : {}),
+      ...(detail ? { detail } : {})
+    }
   })
   const desiredSet = new Set(desired)
   const remove = facts.externalDirs

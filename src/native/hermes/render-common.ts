@@ -41,11 +41,11 @@ export interface HostContext {
 }
 export const currentHost = (): HostContext => ({ hostname: os.hostname(), platform: process.platform, arch: process.arch })
 
-/** Version facts read from package metadata only; native binaries are never executed to learn them. */
+/** Version facts read from installed version metadata; native binaries are never executed to learn them. */
 export interface RuntimeFacts {
   readonly path: string | null
   readonly version: string | null
-  readonly source: "package-metadata" | "not-provided" | "unrecognized"
+  readonly source: "install-stamp" | "package-metadata" | "not-provided" | "unrecognized"
 }
 
 /**
