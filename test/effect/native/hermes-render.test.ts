@@ -281,6 +281,23 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.createDir).toMatchObject({ count: 0, shadows: [] })
   })
 
+  test("a YAML boolean description can remove a row from the Hermes catalog", () => {
+    const w = withCreateDir()
+    const marker = path.join(w.hermes, "agent-skills", "alpha", "SKILL.md")
+    const args = ["render", w.file, "dev", "hermes", "--target", w.hermes, "--json"]
+    fs.writeFileSync(marker, "---\nname: alpha\ndescription: yes\n---\n")
+    expect(json(hprof(...args)).grants[0]).toMatchObject({ afterApply: "listed" })
+
+    fs.writeFileSync(marker, "---\nname: alpha\ndescription: no\n---\nA fallback description.\n")
+    expect(json(hprof(...args)).grants[0]).toMatchObject({ afterApply: "shadowed-by-create-dir" })
+
+    const canonical = path.join(w.skills, "alpha", "SKILL.md")
+    fs.writeFileSync(canonical, "---\nname: alpha\ndescription: yes\n---\n")
+    expect(hprof(...args).stderr).toContain("RENDER_UNREPRESENTABLE")
+    fs.writeFileSync(canonical, '---\nname: alpha\ndescription: "yes"\n---\n')
+    expect(json(hprof(...args)).grants[0]).toMatchObject({ afterApply: "shadowed-by-create-dir" })
+  })
+
   test("sequence names still claim their folder aliases", () => {
     const w = withCreateDir()
     fs.writeFileSync(path.join(w.hermes, "agent-skills", "alpha", "SKILL.md"), "---\nname: [other]\n---\n")

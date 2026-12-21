@@ -57,6 +57,7 @@ const WALK_LIMIT = 5000
 const ESSENTIAL_SKILL = "hermes-agent"
 const CATALOG_HEADER_LIMIT = 4000
 const CATALOG_NAME_LIMIT = 64
+const CATALOG_DESCRIPTION_LIMIT = 1024
 const pathSeparators = process.platform === "win32" ? /[\\/]+/ : /\/+/
 const hasExcludedComponent = (directory: string) => directory.split(pathSeparators).some((name) => EXCLUDED_DIRS.has(name))
 
@@ -120,8 +121,23 @@ const nativeName = (text: string, folder: string): CatalogName => {
     const document = parseDocument(yaml, HERMES_YAML_OPTIONS)
     if (document.errors.length > 0) throw new Error("invalid skill frontmatter")
     const front: unknown = document.toJS()
-    if (front === null || typeof front !== "object" || !Object.hasOwn(front, "name")) return folder
-    const name = (front as Record<string, unknown>).name
+    if (front === null || typeof front !== "object" || Array.isArray(front)) return folder
+    const fields = front as Record<string, unknown>
+    const description = fields.description
+    if (Object.hasOwn(fields, "description") && typeof description !== "string") {
+      // The catalog uses the first non-heading body line for an empty
+      // description. Otherwise the native truncator needs a length and,
+      // for long values, a string it can truncate and append to.
+      const length = Array.isArray(description) ? description.length
+        : description && typeof description === "object" && Object.getPrototypeOf(description) === Object.prototype
+        ? Object.keys(description).length : undefined
+      const empty = description === null || description === false || description === 0 || length === 0
+      const hasFallback = empty && rest.slice(closing.index + closing[0].length).split("\n")
+        .some((line) => line.trim() !== "" && !line.trimStart().startsWith("#"))
+      if (!hasFallback && (length === undefined || length > CATALOG_DESCRIPTION_LIMIT)) return null
+    }
+    if (!Object.hasOwn(fields, "name")) return folder
+    const name = fields.name
     // Python can slice a list-valued name, so the catalog still considers
     // its folder and relative path aliases.
     return typeof name === "string" ? name : Array.isArray(name) ? FOLDER_ALIASES_ONLY : null
