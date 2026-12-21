@@ -152,6 +152,14 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.notes.join("\n")).toMatch(/skills\.create_dir exists in Hermes 1\.0\.4/)
   })
 
+  test("a folder alias in create_dir shadows the external grant", () => {
+    const w = withCreateDir()
+    const skill = path.join(w.hermes, "agent-skills", "alpha", "SKILL.md")
+    fs.writeFileSync(skill, fs.readFileSync(skill, "utf8").replace("name: alpha", "name: alpha-renamed"))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
   test("a grant already present in create_dir is not a conflicting copy", () => {
     const w = withCreateDir()
     const file = path.join(w.hermes, "config.yaml")
@@ -168,9 +176,11 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const file = path.join(w.hermes, "config.yaml")
     const config = parseYaml(fs.readFileSync(file, "utf8"))
     config.skills.create_dir = "${AGENT_SKILLS}"
+    config.skills.disabled.push("alpha")
     fs.writeFileSync(file, stringifyYaml(config))
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "unresolved-create-dir" })
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "disabled" })
+    expect(r.grants[1]).toMatchObject({ name: "hermes-agent", afterApply: "unresolved-create-dir" })
     expect(r.createDir).toMatchObject({ dir: null, status: "unresolved", count: null })
   })
 
@@ -344,5 +354,10 @@ describe.skipIf(hermesSkip !== undefined)("real Hermes agrees with the create_di
     const after = hermesDiscovery(copy)
     expect(after.alpha).toBe("create_dir copy")
     expect(after["hermes-agent"]).toBe("fixture hermes-agent")
+    const skill = path.join(copy, "agent-skills", "alpha", "SKILL.md")
+    fs.writeFileSync(skill, fs.readFileSync(skill, "utf8").replace("name: alpha", "name: alpha-renamed"))
+    const afterRename = hermesDiscovery(copy)
+    expect(afterRename.alpha).toBeUndefined()
+    expect(afterRename["alpha-renamed"]).toBe("create_dir copy")
   }, 60_000)
 })

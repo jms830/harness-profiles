@@ -70,6 +70,7 @@ export interface ExternalDirFact {
 interface DiscoveredSkill {
   readonly name: string
   readonly path: string
+  readonly aliases: ReadonlyArray<string>
 }
 
 export interface CreateDirFact {
@@ -90,7 +91,7 @@ export interface HermesTargetFacts {
   readonly otherSkillKeys: ReadonlyArray<{ readonly key: string; readonly value: boolean | number | "<omitted>" }>
   /** Top-level config keys besides `skills`: names only, values never read into the output. */
   readonly otherTopLevelKeys: ReadonlyArray<string>
-  readonly localSkills: ReadonlyArray<{ readonly name: string; readonly path: string }>
+  readonly localSkills: ReadonlyArray<DiscoveredSkill>
   readonly localSkillsDir: string
   /** `skills.create_dir` tier (between local and external); null when unset or equal to the local skills dir. */
   readonly createDir: CreateDirFact | null
@@ -139,7 +140,12 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
         const info = yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
         if (info?.type === "File") {
           const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
-          if (body !== null) found.push({ name: nativeName(body, path.basename(dir)), path: real })
+          if (body !== null) {
+            const folder = path.basename(dir)
+            const name = nativeName(body, folder)
+            const relative = path.relative(root, dir).split(path.sep).join("/") || "."
+            found.push({ name, path: real, aliases: [name, folder, relative] })
+          }
         }
       }
     }
@@ -351,28 +357,28 @@ export const renderHermes = (input: {
   }
   const desired = granted.map((s) => s.path).sort()
   const current = new Set(facts.externalDirs.flatMap((d) => (d.resolved !== null ? [d.resolved] : [])))
-  const localNames = new Set(facts.localSkills.map((s) => s.name))
   const createSkills = facts.createDir?.skills ?? []
   const disabled = new Set(facts.disabled)
   const grants = [...granted].sort((a, b) => a.id.localeCompare(b.id)).map((skill) => {
     // `hermes-agent` is never disableable (agent/skill_utils.py:240, 255).
     const essential = skill.name === ESSENTIAL_SKILL
     const platforms = essential ? [] : Object.entries(facts.platformDisabled).filter(([, list]) => list.includes(skill.name)).map(([p]) => p).sort()
-    const afterApply: GrantEffect = localNames.has(skill.name)
+    const conflicts = (copy: DiscoveredSkill) => copy.path !== skill.path && copy.aliases.includes(skill.name)
+    const afterApply: GrantEffect = !essential && disabled.has(skill.name)
+      ? "disabled"
+      : facts.localSkills.some(conflicts)
       ? "shadowed-by-local"
-      : createSkills.some((copy) => copy.name === skill.name && copy.path !== skill.path)
+      : createSkills.some(conflicts)
       ? "shadowed-by-create-dir"
       : facts.createDir?.status === "unresolved"
       ? "unresolved-create-dir"
-      : !essential && disabled.has(skill.name)
-      ? "disabled"
       : platforms.length > 0
       ? "disabled-on-platform"
       : "listed"
     const detail = afterApply === "shadowed-by-local"
-      ? `a profile-local skill named ${skill.name} wins (local skills/ outranks create_dir and external_dirs); remove or rename the local copy`
+      ? `a profile-local skill claims the name ${skill.name} (local skills/ outranks create_dir and external_dirs)`
       : afterApply === "shadowed-by-create-dir"
-      ? `a different skill named ${skill.name} in skills.create_dir conflicts with this grant (create_dir outranks external_dirs)`
+      ? `a different skill in skills.create_dir conflicts with this grant by claiming ${skill.name} (create_dir outranks external_dirs)`
       : afterApply === "unresolved-create-dir"
       ? "skills.create_dir references an environment value; this renderer cannot predict whether it shadows the grant"
       : afterApply === "disabled"

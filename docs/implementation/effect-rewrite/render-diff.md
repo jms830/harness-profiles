@@ -54,7 +54,8 @@ What the render produces:
   list-valued keys given as JSON-array strings, and frontmatter `platforms:`/`environments:`/
   `requires_apps:` visibility gates.
 
-Redaction: only `skills.external_dirs`, `disabled` and `platform_disabled` values are shown. Other
+Redaction: configured `skills.external_dirs`, `create_dir`, `disabled` and `platform_disabled`
+values may appear in the report. Other
 `skills.*` keys show booleans and numbers only. Other top-level keys appear by name only. The
 version comes from `pyproject.toml` package metadata, never by running `hermes`.
 
@@ -68,10 +69,13 @@ temp HOME and `PYTHONDONTWRITEBYTECODE=1`; the install is only read.
   - the `disabled` grant is absent;
   - `local-only` stays;
   - `.archive` content never appears;
-  - a different same-named skill in `skills.create_dir` takes precedence over the external grant (`shadowed-by-create-dir`). If the same canonical bundle is already present there, it remains listed.
-  - an environment-dependent `skills.create_dir` makes otherwise unresolved grant precedence unknown (`unresolved-create-dir`). The renderer does not read environment values.
-  - the renderer only reads regular `SKILL.md` files whose resolved paths are inside their bundle directories,
-    and `hermes-agent` stays listed even when named in `skills.disabled`.
+  - a different skill in `skills.create_dir` takes precedence when its declared name or folder alias matches the external grant;
+  - `hermes-agent` stays listed even when named in `skills.disabled`.
+
+CLI fixtures separately check that the same canonical bundle in `skills.create_dir`
+remains listed, that an environment-dependent `create_dir` reports unknown precedence
+without hiding a known global disable, and that the renderer only reads regular
+`SKILL.md` files that resolve inside their bundle directories.
 
 ## Orca
 
