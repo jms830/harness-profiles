@@ -298,6 +298,15 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(json(hprof(...args)).grants[0]).toMatchObject({ afterApply: "shadowed-by-create-dir" })
   })
 
+  test("an unknown YAML tag triggers the native key-value fallback", () => {
+    const w = withCreateDir()
+    const header = "---\nname: alpha\ndescription: yes\nmetadata: !label fixture\n---\n"
+    fs.writeFileSync(path.join(w.skills, "alpha", "SKILL.md"), header)
+    fs.writeFileSync(path.join(w.hermes, "agent-skills", "alpha", "SKILL.md"), header)
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ afterApply: "shadowed-by-create-dir" })
+  })
+
   test("sequence names still claim their folder aliases", () => {
     const w = withCreateDir()
     fs.writeFileSync(path.join(w.hermes, "agent-skills", "alpha", "SKILL.md"), "---\nname: [other]\n---\n")
@@ -471,6 +480,22 @@ describe("hprof render hermes: skills.create_dir tier", () => {
       afterApply: "unresolved-create-dir", disabledOnPlatforms: ["telegram"], detail: expect.stringContaining("on telegram")
     })
     expect(r.createDir).toMatchObject({ dir: null, status: "unresolved", count: null })
+  })
+
+  test.skipIf(process.platform === "win32")("out-of-bundle skill markers leave higher-tier precedence unresolved", () => {
+    for (const tier of ["skills", "agent-skills"]) {
+      const w = tier === "skills" ? fresh({ granted: ["alpha"] }) : withCreateDir()
+      const root = path.join(w.hermes, tier)
+      const marker = path.join(root, "alpha", "SKILL.md")
+      fs.mkdirSync(path.dirname(marker), { recursive: true })
+      if (fs.existsSync(marker)) fs.renameSync(marker, path.join(w.root, "former-marker.md"))
+      fs.writeFileSync(path.join(root, "outside.md"), "---\nname: alpha\ndescription: boundary fixture\n---\n")
+      fs.symlinkSync("../outside.md", marker)
+      const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.grants[0]).toMatchObject({
+        name: "alpha", afterApply: tier === "skills" ? "unresolved-local" : "unresolved-create-dir"
+      })
+    }
   })
 
   test("only regular SKILL.md files contained within their own bundles count", () => {

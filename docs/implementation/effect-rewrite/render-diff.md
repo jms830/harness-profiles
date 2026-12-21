@@ -43,7 +43,7 @@ What the render produces:
   export is independent: no hprof state paths are used (Option A). The renderer refuses a canonical
   grant when Hermes cannot derive a catalog name from its skill header.
 - **Per grant:** whether it is mounted now, and its effect after applying the fragment: `listed`,
-  `shadowed-by-local`, `shadowed-by-create-dir`, `unresolved-create-dir`, `disabled` or
+  `shadowed-by-local`, `shadowed-by-create-dir`, `unresolved-local`, `unresolved-create-dir`, `disabled` or
   `disabled-on-platform`.
 - **Diff:** add, remove and keep for each `external_dirs` entry, classified as single-skill,
   store, missing, unresolved, env-reference or local.
@@ -79,7 +79,8 @@ CLI fixtures separately check that the same canonical bundle in `skills.create_d
 remains listed, that an unresolved `create_dir` (for example an environment reference or a named-user home path)
 reports unknown precedence
 without hiding a known global disable, and that the renderer only reads regular
-`SKILL.md` files that resolve inside their bundle directories.
+`SKILL.md` files that resolve inside their bundle directories. When an out-of-bundle marker prevents
+inspection, the grant reports unresolved precedence for that tier.
 
 ## Orca
 

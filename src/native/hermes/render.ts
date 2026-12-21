@@ -87,6 +87,7 @@ export interface CreateDirFact {
   readonly resolved: string | null
   readonly status: "scanned" | "missing" | "unresolved"
   readonly skills: ReadonlyArray<DiscoveredSkill>
+  readonly incomplete?: boolean
 }
 
 export interface HermesTargetFacts {
@@ -101,10 +102,19 @@ export interface HermesTargetFacts {
   readonly otherTopLevelKeys: ReadonlyArray<string>
   readonly localSkills: ReadonlyArray<DiscoveredSkill>
   readonly localSkillsDir: string
+  readonly localScanIncomplete: boolean
   /** `skills.create_dir` tier (between local and external); null when unset or equal to the local skills dir. */
   readonly createDir: CreateDirFact | null
   /** Presence only; contents are never opened. */
   readonly sensitiveFiles: ReadonlyArray<string>
+}
+
+const parseHermesYaml = (text: string): unknown => {
+  const document = parseDocument(text, HERMES_YAML_OPTIONS)
+  if (document.errors.length > 0 || document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")) {
+    throw new Error("invalid Hermes YAML")
+  }
+  return document.toJS()
 }
 
 const FOLDER_ALIASES_ONLY = Symbol("folder aliases only")
@@ -118,9 +128,7 @@ const nativeName = (text: string, folder: string): CatalogName => {
   if (!closing) return folder
   const yaml = rest.slice(0, closing.index)
   try {
-    const document = parseDocument(yaml, HERMES_YAML_OPTIONS)
-    if (document.errors.length > 0) throw new Error("invalid skill frontmatter")
-    const front: unknown = document.toJS()
+    const front = parseHermesYaml(yaml)
     if (front === null || typeof front !== "object" || Array.isArray(front)) return folder
     const fields = front as Record<string, unknown>
     const description = fields.description
@@ -159,7 +167,8 @@ const isDir = (fs: FileSystem.FileSystem, p: string) =>
 const inspectSkillMarker = Effect.fnUntraced(function*(fs: FileSystem.FileSystem, real: string) {
   const target = yield* fs.realPath(path.join(real, "SKILL.md")).pipe(Effect.orElseSucceed(() => null))
   const info = target === null ? null : yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
-  return { target: target !== null && info?.type === "File" && inside(real, target) ? target : null, isDirectory: info?.type === "Directory" }
+  const outsideBundle = target !== null && info?.type === "File" && !inside(real, target)
+  return { target: info?.type === "File" && !outsideBundle ? target : null, isDirectory: info?.type === "Directory", outsideBundle }
 })
 
 const readCatalogName = Effect.fnUntraced(function*(fs: FileSystem.FileSystem, target: string | null, folder: string) {
@@ -187,13 +196,16 @@ export const inspectHermesGrants = Effect.fnUntraced(function*(grants: ReadonlyA
   }))
 })
 
+const EMPTY_SCAN = { skills: [] as ReadonlyArray<DiscoveredSkill>, incomplete: false }
+
 /** Skills under a directory with Hermes' walk exclusions (symlinks followed, bounded, cycle-safe). */
 const walkSkills = Effect.fnUntraced(function*(root: string) {
-  if (hasExcludedComponent(root)) return []
+  if (hasExcludedComponent(root)) return EMPTY_SCAN
   const fs = yield* FileSystem.FileSystem
   const found = new Map<string, DiscoveredSkill>()
   const stack = [{ dir: root, ancestors: [] as ReadonlyArray<string> }]
   let visited = 0
+  let incomplete = false
   while (stack.length > 0 && visited < WALK_LIMIT) {
     const { dir, ancestors } = stack.pop()!
     const real = yield* fs.realPath(dir).pipe(Effect.orElseSucceed(() => null))
@@ -202,6 +214,7 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
     const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => [] as Array<string>))
     const hasMarker = entries.includes("SKILL.md")
     const marker = hasMarker ? yield* inspectSkillMarker(fs, real) : null
+    if (marker?.outsideBundle) incomplete = true
     // A dangling marker still prunes support directories in Hermes.
     const prunesSupport = marker !== null && !marker.isDirectory
     const folder = path.basename(dir)
@@ -220,7 +233,7 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
       if (yield* isDir(fs, child)) stack.push({ dir: child, ancestors: chain })
     }
   }
-  return [...found.values()].sort((a, b) => a.path.localeCompare(b.path))
+  return { skills: [...found.values()].sort((a, b) => a.path.localeCompare(b.path)), incomplete: incomplete || stack.length > 0 }
 })
 
 const windows = process.platform === "win32"
@@ -312,9 +325,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     const text = yield* fs.readFileString(configFile).pipe(Effect.mapError(() => renderError("RENDER_TARGET_CONFIG_INVALID", `config.yaml unreadable: ${configFile}`)))
     let parsed: unknown
     try {
-      const doc = parseDocument(text, HERMES_YAML_OPTIONS)
-      if (doc.errors.length > 0) throw new Error("invalid")
-      parsed = doc.toJS() ?? {}
+      parsed = parseHermesYaml(text) ?? {}
     } catch {
       return yield* renderError("RENDER_TARGET_CONFIG_INVALID", `config.yaml is not valid YAML (contents not shown): ${configFile}`)
     }
@@ -349,7 +360,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       externalDirs.push({ raw, resolved, kind: "local-skills-dir", names: [] })
       continue
     }
-    const skills = yield* walkSkills(resolved)
+    const { skills } = yield* walkSkills(resolved)
     const single = skills.some((skill) => skill.path === resolved)
     externalDirs.push({ raw, resolved, kind: single ? "single-skill" : skills.length === 0 ? "empty" : "store", names: skills.map((s) => s.name) })
   }
@@ -365,7 +376,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     .sort((a, b) => a.key.localeCompare(b.key))
   // Hermes applies exclusions to the logical profile skills path. The walker
   // still resolves each bundle for identity, cycle checks and file containment.
-  const localSkills = (yield* isDir(fs, localSkillsDir)) ? yield* walkSkills(localSkillsDir) : []
+  const localScan = (yield* isDir(fs, localSkillsDir)) ? yield* walkSkills(localSkillsDir) : EMPTY_SCAN
   let createDir: CreateDirFact | null = null
   const createRaw = typeof skillsCfg.create_dir === "string" ? skillsCfg.create_dir.trim() : ""
   if (createRaw) {
@@ -375,7 +386,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       const real = resolution.path
       if (real === null || path.relative(localReal, real) !== "") {
         createDir = real !== null && (yield* isDir(fs, real))
-          ? { raw: createRaw, resolved: real, status: "scanned", skills: yield* walkSkills(real) }
+          ? { raw: createRaw, resolved: real, status: "scanned", ...(yield* walkSkills(real)) }
           : { raw: createRaw, resolved: null, status: resolution.status === "unresolved" ? "unresolved" : "missing", skills: [] }
       }
     }
@@ -392,8 +403,9 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     platformDisabled,
     otherSkillKeys,
     otherTopLevelKeys: Object.keys(config).filter((k) => k !== "skills").map(safeKey).sort(),
-    localSkills,
+    localSkills: localScan.skills,
     localSkillsDir: localReal,
+    localScanIncomplete: localScan.incomplete,
     createDir,
     sensitiveFiles
   } satisfies HermesTargetFacts
@@ -476,7 +488,7 @@ export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undef
 // Render + diff (pure)
 // ---------------------------------------------------------------------------------------------
 
-export type GrantEffect = "listed" | "shadowed-by-local" | "shadowed-by-create-dir" | "unresolved-create-dir" | "disabled" | "disabled-on-platform"
+export type GrantEffect = "listed" | "shadowed-by-local" | "shadowed-by-create-dir" | "unresolved-local" | "unresolved-create-dir" | "disabled" | "disabled-on-platform"
 
 export interface HermesRender {
   readonly harness: "hermes"
@@ -559,9 +571,11 @@ export const renderHermes = (input: {
       ? "disabled"
       : localClaims.some(differentBundle)
       ? "shadowed-by-local"
+      : facts.localScanIncomplete
+      ? "unresolved-local"
       : createClaims.some(differentBundle)
       ? "shadowed-by-create-dir"
-      : localClaims.length === 0 && facts.createDir?.status === "unresolved"
+      : localClaims.length === 0 && (facts.createDir?.status === "unresolved" || facts.createDir?.incomplete)
       ? "unresolved-create-dir"
       : !essential && platforms.length > 0
       ? "disabled-on-platform"
@@ -570,8 +584,10 @@ export const renderHermes = (input: {
       ? `a profile-local skill claims the name ${skill.name} (local skills/ outranks create_dir and external_dirs)`
       : afterApply === "shadowed-by-create-dir"
       ? `a different skill in skills.create_dir conflicts with this grant by claiming ${skill.name} (create_dir outranks external_dirs)`
+      : afterApply === "unresolved-local"
+      ? "the local skills scan was incomplete, so a local shadow cannot be ruled out"
       : afterApply === "unresolved-create-dir"
-      ? "skills.create_dir could not be resolved; this renderer cannot predict whether it shadows the grant"
+      ? "skills.create_dir could not be fully inspected, so a higher-tier shadow cannot be ruled out"
       : afterApply === "disabled"
       ? `skills.disabled hides ${skill.name}`
       : undefined
