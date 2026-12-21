@@ -125,6 +125,18 @@ export const checkExecutable = (executable: string, platform: NodeJS.Platform): 
 /** Longest single argument Linux accepts (MAX_ARG_STRLEN 131072 bytes, terminating NUL included); other platforms have no per-argument limit. */
 export const NATIVE_ARGUMENT_MAX_BYTES = 131_071
 
+// CreateProcessW counts the executable, spaces, argv quoting, and the NUL in
+// UTF-16 units. Backslashes are doubled before a literal or closing quote.
+const WINDOWS_COMMAND_LINE_MAX_UNITS = 32_767
+const windowsArgumentUnits = (arg: string): number => {
+  if (arg.length > 0 && !/[\s"]/.test(arg)) return arg.length
+  let units = arg.length + 2
+  for (const [escaped] of arg.matchAll(/\\*(?:"|$)/g)) units += escaped.length
+  return units
+}
+const windowsCommandLineUnits = (executable: string, args: ReadonlyArray<string>): number =>
+  windowsArgumentUnits(executable) + 1 + args.reduce((total, arg) => total + 1 + windowsArgumentUnits(arg), 0)
+
 /** Literal executable/argv/cwd for the native child; argv is never shell-joined. */
 export const nativeInvocation = (
   plan: LaunchPlan,
@@ -153,7 +165,14 @@ export const nativeInvocation = (
         `the combined ${option} value exceeds ${NATIVE_ARGUMENT_MAX_BYTES} bytes, the limit for one native argument; shorten the forwarded text or the profile prompt`
       ))
     }
-    return Result.succeed({ executable, args: [...merged.curated, ...merged.forwarded], cwd: plan.cwd, extensions: merges, unlisted })
+    const args = [...merged.curated, ...merged.forwarded]
+    if (platform === "win32" && plan.agent === "omp" && windowsCommandLineUnits(executable, args) > WINDOWS_COMMAND_LINE_MAX_UNITS) {
+      return Result.fail(launchError(
+        "LAUNCH_ARGUMENT_TOO_LARGE",
+        `the OMP command line exceeds ${WINDOWS_COMMAND_LINE_MAX_UNITS} UTF-16 units on Windows; shorten the profile prompt or forwarded arguments`
+      ))
+    }
+    return Result.succeed({ executable, args, cwd: plan.cwd, extensions: merges, unlisted })
   }
   const paths = platform === "win32" ? path.win32 : path.posix
   const reference = `Operator-selected skill references (not a security boundary or native discovery allowlist): ${
