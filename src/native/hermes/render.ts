@@ -55,6 +55,8 @@ const EXCLUDED_DIRS = new Set([".git", ".github", ".hub", ".archive", ".curator_
 const SUPPORT_DIRS = new Set(["references", "templates", "assets", "scripts"])
 const WALK_LIMIT = 5000
 const ESSENTIAL_SKILL = "hermes-agent"
+const CATALOG_HEADER_LIMIT = 4000
+const CATALOG_NAME_LIMIT = 64
 const pathSeparators = process.platform === "win32" ? /[\\/]+/ : /\/+/
 const hasExcludedComponent = (directory: string) => directory.split(pathSeparators).some((name) => EXCLUDED_DIRS.has(name))
 
@@ -159,8 +161,11 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
       const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
       if (body !== null) {
         const folder = path.basename(dir)
-        const name = nativeName(body, folder)
-        if (name !== null) {
+        // Hermes counts Python characters, not UTF-16 units.
+        const header = Array.from(body.slice(0, CATALOG_HEADER_LIMIT * 2)).slice(0, CATALOG_HEADER_LIMIT).join("")
+        const declaredName = nativeName(header, folder)
+        if (declaredName !== null) {
+          const name = Array.from(declaredName).slice(0, CATALOG_NAME_LIMIT).join("")
           const relative = path.relative(root, dir).split(path.sep).join("/") || "."
           const earlier = found.get(real)
           const aliases = [...new Set([...(earlier?.aliases ?? []), name, folder, relative])]
@@ -355,6 +360,8 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
 })
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+// Package metadata uses PEP 440. Release qualification is decided by the stamp.
+const PYTHON_PACKAGE_VERSION = /^v?(?:\d+!)?\d+(?:\.\d+)*(?:[._-]?(?:a|b|c|rc|alpha|beta|pre|preview)[._-]?\d*)?(?:-\d+|[._-]?(?:post|rev|r)[._-]?\d*)?(?:[._-]?dev[._-]?\d*)?(?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?$/i
 const COMMIT_VERSION = /^git\.[a-f0-9]{7,40}(?:\.dirty)?$/i
 const DIRTY_VERSION = /^\d+\.\d+\.\d+\+\?$/
 const CHANNEL_SUFFIX = /^ \([a-z0-9._-]+ #\d+, [0-9a-f]{7,40}\)$/i
@@ -418,7 +425,7 @@ export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undef
     const text = yield* fs.readFileString(path.join(dir, "pyproject.toml")).pipe(Effect.orElseSucceed(() => ""))
     if (/^name = "hermes-agent"$/m.test(text)) {
       const metadata = /^version = "([^"]+)"$/m.exec(text)?.[1]
-      const version = metadata && metadata !== "0.0.0" && VERSION.test(metadata) ? metadata : null
+      const version = metadata && metadata !== "0.0.0" && PYTHON_PACKAGE_VERSION.test(metadata) ? metadata : null
       return { path: dir, version, source: "package-metadata" } satisfies RuntimeFacts
     }
   }

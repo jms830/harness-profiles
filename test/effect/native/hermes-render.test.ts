@@ -94,6 +94,8 @@ describe("hprof render hermes", () => {
     fs.writeFileSync(path.join(install, "pyproject.toml"), '[project]\nname = "hermes-agent"\nversion = "0.0.0"\n')
     const runtime = (dir = install) => json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--runtime", dir, "--json")).runtime
     expect(runtime()).toMatchObject({ version: null, source: "package-metadata", qualified: false })
+    fs.writeFileSync(path.join(install, "pyproject.toml"), '[project]\nname = "hermes-agent"\nversion = "1.0.4.post1"\n')
+    expect(runtime()).toMatchObject({ version: "1.0.4.post1", source: "package-metadata", qualified: false })
     const stamp = {
       commit: "3158e0779add50282a6fa69e16e4eb2a26a9a623",
       source: "build", updateMechanism: "external", baseVersion: "1.0.4", displayVersion: "1.0.4", distance: 0
@@ -235,6 +237,19 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     fs.writeFileSync(path.join(renamed, "SKILL.md"), "---\nname: earlier\ndescription: [\n  name: alpha\n---\n")
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
+  test("catalog aliases only use frontmatter closed within the first 4,000 characters", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    const renamed = path.join(scan, "renamed")
+    fs.renameSync(path.join(scan, "alpha"), renamed)
+    const file = path.join(renamed, "SKILL.md")
+    const render = () => json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    fs.writeFileSync(file, `---\nname: alpha\ndescription: ${"🍎".repeat(3900)}\n---\n`)
+    expect(render().grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+    fs.writeFileSync(file, `---\nname: alpha\ndescription: ${"x".repeat(4000)}\n---\n`)
+    expect(render().grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
   })
 
   test("Hermes YAML 1.1 distinguishes quoted skill names and create directories from booleans", () => {
