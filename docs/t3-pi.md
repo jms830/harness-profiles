@@ -2,7 +2,7 @@
 
 hprof can serve every canonical profile as a Pi provider in unchanged T3 Code. T3 keeps its own Pi driver, argv, permission hook, process groups, model selection and Settings UI. hprof prepares a stable facade per profile/variant and, at every launch, resolves the current registered profile.
 
-**Status: source implemented; one bounded ordinary-Pi pilot checked.** After the source checks, an explicitly authorized `ui-expert/pi` pilot used actual `openai-codex/gpt-6.1-sol` turns in unchanged T3. Read, Supervised denial, native fork, Stop and UI-reconnect continuity passed. This is not general runtime/36-row qualification or a Bridge qualification. Preparation remains conservative and never marks a row creatable. See the [pilot evidence and limits](t3-pi-acceptance.md#authorized-ordinary-pi-pilot).
+**Status: ordinary `pi` variant runtime-qualified; Bridge unqualified.** After the source checks, an explicitly authorized `ui-expert/pi` pilot used actual `openai-codex/gpt-6.1-sol` turns in unchanged T3. Read, Supervised denial, native fork, Stop and UI-reconnect continuity passed. A later delegated task through the same row on a newer T3 nightly also returned its marker. Preparation therefore reports `pi` rows as runtime-qualified, and marks one creatable when its facade is installed exactly. `claude-bridge` rows keep `live-pilot-unexecuted` and the managed-policy gate. See the [pilot evidence and limits](t3-pi-acceptance.md#authorized-ordinary-pi-pilot).
 
 ## Commands
 

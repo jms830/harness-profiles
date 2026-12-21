@@ -183,7 +183,7 @@ describe("A25 launcher qualification", () => {
 })
 
 describe.skipIf(!NODE24 || !QUALIFIED_HOST)("hprof t3-pi-prepare", () => {
-  test("preview: every registered profile x variant as logical rows; Bridge blocked; nothing creatable in T3; no writes", () => {
+  test("preview: every registered profile x variant as logical rows; ordinary Pi qualified, Bridge blocked; nothing creatable before facades exist; no writes", () => {
     const f = t3Fixture()
     const p = preview(f, "--variant", "all")
     expect(p.counts).toEqual({ profiles: 2, logicalRows: 4, create: 2, update: 0, unchanged: 0, blocked: 2, collision: 0, t3Creatable: 0 })
@@ -196,10 +196,11 @@ describe.skipIf(!NODE24 || !QUALIFIED_HOST)("hprof t3-pi-prepare", () => {
       displayName: "hprof ui-expert (Pi)", suggestedSlug: "hprof-ui-expert-pi",
       driver: "pi", binaryPath: path.join(f.bin, "ui-expert--pi"), launchArgs: "",
       facade: { action: "create", blockers: [] },
-      runtime: { qualified: false, blockers: ["live-pilot-unexecuted"] },
+      runtime: { qualified: true, blockers: [] },
+      // Qualified, but its facade is not installed yet, so T3 cannot create the row.
       t3: { state: "UNAPPLIED", create: false, actualInstanceId: null }
     })
-    expect(p.worksheet.find((r: any) => r.logicalKey === "dev/claude-bridge").runtime.blockers).toEqual(["live-pilot-unexecuted", "bridge-managed-policy-gate"])
+    expect(p.worksheet.find((r: any) => r.logicalKey === "dev/claude-bridge").runtime).toEqual({ qualified: false, blockers: ["live-pilot-unexecuted", "bridge-managed-policy-gate"] })
     expect(fs.existsSync(path.join(f.root, "state"))).toBe(false)
     // Aliases resolve to the canonical identity; the default scope never duplicates aliases.
     expect(preview(f, "--variant", "pi", "--profile", "ui").worksheet.map((r: any) => r.logicalKey)).toEqual(["ui-expert/pi"])
@@ -235,7 +236,9 @@ describe.skipIf(!NODE24 || !QUALIFIED_HOST)("hprof t3-pi-prepare", () => {
 
     // Repeat: preview is stable and requests nothing; applying again writes nothing.
     const again = preview(f, "--variant", "pi")
-    expect(again.counts).toMatchObject({ create: 0, update: 0, unchanged: 2 })
+    expect(again.counts).toMatchObject({ create: 0, update: 0, unchanged: 2, t3Creatable: 2 })
+    // A qualified runtime with an exactly installed facade is creatable through T3's native UI.
+    expect(again.worksheet.map((r: any) => [r.logicalKey, r.t3.create])).toEqual([["dev/pi", true], ["ui-expert/pi", true]])
     expect(preview(f, "--variant", "pi").previewId).toBe(again.previewId)
     const before = tree(f.bin)
     const repeat = apply(f, again.previewId, "--variant", "pi")

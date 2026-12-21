@@ -85,6 +85,31 @@ const run = async (w: ReturnType<typeof world>, native: ReadonlyArray<string>) =
   }
 }
 
+test("apply and run share an OMP generation and deliver only the validated literal prompt", () => {
+  const w = world()
+  const manifest = JSON.parse(fs.readFileSync(w.file, "utf8"))
+  const shim = path.join(w.root, "omp-fixture.mjs")
+  const prompt = "@fixture.md"
+  write(path.join(w.root, "proj", prompt), "fixture content that must not be loaded")
+  write(shim, `
+    import { existsSync } from "node:fs"
+    const args = process.argv.slice(2)
+    if (args.includes("--version")) console.log("19.6.1")
+    else console.log(JSON.stringify({ literal: args[args.indexOf("--append-system-prompt") + 1], overlay: existsSync(args[args.indexOf("--config") + 1]) }))
+  `)
+  manifest.base = []
+  manifest.profiles.dev.prompt = { text: prompt }
+  manifest.targets.omp = { executable: process.execPath, prefixArgs: [shim], env: [] }
+  write(w.file, JSON.stringify(manifest))
+  const cli = (command: string) => Bun.spawnSync([process.execPath, main, command, w.file, "dev", "omp", "degraded", ...(command === "run" ? ["--"] : [])], { cwd: w.root, env: w.env, stdout: "pipe", stderr: "pipe" })
+  const applied = cli("apply")
+  expect(applied.exitCode).toBe(0)
+  const launched = cli("run")
+  expect(launched.exitCode).toBe(0)
+  expect(JSON.parse(launched.stdout.toString())).toEqual({ literal: `${prompt}\n`, overlay: true })
+  expect(launched.stderr.toString()).toContain("replaces project and user APPEND_SYSTEM.md")
+})
+
 describe.skipIf(!available)("hprof run: OMP 19.4.1 ordinary context with the native positive filter", () => {
   test("exactly the granted canonical skills; ungranted additions never appear; remove leaves ~/.omp alone", async () => {
     const w = world()

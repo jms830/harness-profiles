@@ -19,6 +19,7 @@ import {
   type T3SupervisionInput
 } from "../../src/integrations/t3/supervision.ts"
 import { T3_PI_HOOK_886F8E20 } from "../../src/integrations/t3/supervision-hook-886f8e20.ts"
+import { T3_PI_HOOK_99D6D45F } from "../../src/integrations/t3/supervision-hook-99d6d45f.ts"
 
 const CANARY = "t3sup-canary-token-6f1d2a"
 const ENDPOINT = "http://127.0.0.1:41234/mcp"
@@ -91,6 +92,33 @@ describe("reviewed hook fixture", () => {
     expect(Buffer.byteLength(T3_PI_HOOK_886F8E20)).toBe(34096)
   })
 
+  test("each reviewed rendering is pinned by its own digest, with unique ids and digests", () => {
+    const expected = [
+      { id: "t3-886f8e20/pi-1.4.0", source: T3_PI_HOOK_886F8E20, bytes: 34096 },
+      // Shipped by T3 Code Nightly 0.1.17-nightly.20261215; refusing it stopped every real Pi session.
+      { id: "t3-99d6d45f/pi-1.4.0", source: T3_PI_HOOK_99D6D45F, bytes: 40831 }
+    ]
+    expect(REVIEWED_T3_HOOKS.map((entry) => entry.id)).toEqual(expected.map((entry) => entry.id))
+    for (const [index, entry] of REVIEWED_T3_HOOKS.entries()) {
+      expect(entry.source).toBe(expected[index]!.source)
+      expect(sha256(entry.source)).toBe(entry.renderedSha256)
+      expect(Buffer.byteLength(entry.source)).toBe(expected[index]!.bytes)
+      expect(entry.renderedSha256).not.toBe(entry.templateSourceSha256)
+    }
+    expect(new Set(REVIEWED_T3_HOOKS.map((entry) => entry.renderedSha256)).size).toBe(REVIEWED_T3_HOOKS.length)
+  })
+
+  test("the newer reviewed hook keeps the 886f8e20 tool-call gate byte-for-byte", () => {
+    // The supervision authority is the tool_call handler; later renderings may change prompt text,
+    // compaction and service-tier plumbing, but not the gate this mapping trusts.
+    const gate = (source: string) => {
+      const start = source.indexOf("pi.on(\"tool_call\"")
+      expect(start).toBeGreaterThan(0)
+      return source.slice(start, source.indexOf("\n  });\n", start))
+    }
+    expect(gate(T3_PI_HOOK_99D6D45F)).toBe(gate(T3_PI_HOOK_886F8E20))
+  })
+
   // Re-render from the pinned public T3 checkout when present: copies the template and its two
   // instruction modules to a scratch dir, re-points only those two imports, evaluates the template.
   const T3 = "/tmp/t3-hprof-shipped-d824f61a/packages"
@@ -146,6 +174,32 @@ describe("prepareT3Supervision", () => {
     // Repeat-safe: a second preparation in the same root reuses the identical verified copy.
     const again = run(w.input())
     expect(Result.isSuccess(again) && again.success.extensionPath).toBe(s.extensionPath)
+  })
+
+  test("the T3 Nightly 20261215 hook (t3-99d6d45f) is accepted and its private copy is those exact bytes", () => {
+    const w = world()
+    fs.writeFileSync(w.hook, T3_PI_HOOK_99D6D45F)
+    const outcome = run(w.input())
+    if (!Result.isSuccess(outcome)) throw new Error(`${outcome.failure.code}: ${outcome.failure.message}`)
+    expect(outcome.success.compatibility.id).toBe("t3-99d6d45f/pi-1.4.0")
+    expect(fs.readFileSync(outcome.success.extensionPath, "utf8")).toBe(T3_PI_HOOK_99D6D45F)
+    // Tampering with the newer rendering is refused just like the older one.
+    const w2 = world()
+    fs.writeFileSync(w2.hook, T3_PI_HOOK_99D6D45F.replace("if (mode === \"full-access\") return;", "return;"))
+    refused(w2, w2.input(), "T3_SUPERVISION_HOOK_UNKNOWN")
+  })
+
+  test("T3_MCP_BROWSER_TOOLS: kept as 0/1 with the MCP pair, dropped without it, other values refused", () => {
+    for (const value of ["0", "1"]) {
+      const outcome = run(world().input({}, { T3_MCP_BROWSER_TOOLS: value }))
+      expect(Result.isSuccess(outcome) && outcome.success.environment.get("T3_MCP_BROWSER_TOOLS")).toBe(value)
+    }
+    const unset = run(world().input())
+    expect(Result.isSuccess(unset) && unset.success.environment.has("T3_MCP_BROWSER_TOOLS")).toBe(false)
+    const noMcp = run(world().input({}, { T3_MCP_URL: undefined, T3_MCP_BEARER_TOKEN: undefined, T3_MCP_BROWSER_TOOLS: "1" }))
+    expect(Result.isSuccess(noMcp) && noMcp.success.environment.has("T3_MCP_BROWSER_TOOLS")).toBe(false)
+    const w = world()
+    for (const bad of ["true", "2", " 1"]) refused(w, w.input({}, { T3_MCP_BROWSER_TOOLS: bad }), "T3_SUPERVISION_MCP_INVALID")
   })
 
   test("no MCP: supervision still prepared, no endpoint/token additions", () => {
@@ -233,6 +287,19 @@ describe("prepareT3Supervision", () => {
     fs.writeFileSync(w.hook, T3_PI_HOOK_886F8E20)
     refused(w, w.input({ piVersion: "" }), "T3_SUPERVISION_PI_UNQUALIFIED")
     expect(Result.isSuccess(run(w.input({ piVersion: "1.4.1" })))).toBe(true)
+  })
+
+  test("delegated-task thread ids (percent-encoded, nested) are accepted; malformed escapes are not", () => {
+    // The shape T3 Code gives a delegate_task child; refusing it stopped every delegated Pi session.
+    const delegated = "thread:delegated-task:command%3Amcp%3A66a54a9f-2733-482d-8235-757cddb73178%3Adelegate-task%3Ad83e6c5e-a90b-4752-8d1d-b16501eeebcf"
+    for (const id of [delegated, delegated.replaceAll("%3A", "%253A"), "thread-7f3a", "c14a2e61-20f6-4be6-8042-a8f3a7329654"]) {
+      const outcome = run(world().input({}, { T3CODE_THREAD_ID: id }))
+      expect(Result.isSuccess(outcome) && outcome.success.environment.get("T3CODE_THREAD_ID")).toBe(id)
+    }
+    const w = world()
+    for (const bad of ["thread:%3", "thread:%zz", "%3Athread", "thread id", "thread/../x", `t${"a".repeat(1024)}`]) {
+      refused(w, w.input({}, { T3CODE_THREAD_ID: bad }), "T3_SUPERVISION_THREAD_INVALID")
+    }
   })
 
   test("thread id and MCP pair are validated without echoing values", () => {
