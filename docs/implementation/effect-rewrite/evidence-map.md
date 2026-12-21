@@ -130,7 +130,7 @@ Status legend: **met** (current code + executed test/receipt at the stated bound
 | # | Criterion | Status | Evidence |
 |---|---|---|---|
 | 13.1 | identifies host/path/runtime/version; no writes/profiles/clones/restarts/helpers/MCP | met | hermes-render.test.ts, orca-render.test.ts no-write snapshots; render-diff.md |
-| 13.2 | Hermes single-skill mounts; precedence/hides/curator; strict refused; whole-store negative control | bounded (Hermes 1.0.4 source + own discovery on a copy) | hermes-render.test.ts |
+| 13.2 | Hermes single-skill mounts; precedence/hides/curator; strict refused; whole-store negative control | bounded (Hermes v1.0.4 source and CLI fixtures; pinned native checks require the matching local checkout) | hermes-render.test.ts |
 | 13.3 | Orca real folders/personas preserved; unknown bindings not invented | bounded (no local Orca; prior external observation) | orca-render.test.ts |
 | 13.4 | independent exports without hprof/state; dependent descriptors labelled | met | render fragments use canonical paths only; docs/adapters.md "Exports" |
 | 13.5 | non-secret semantic diff; omitted/unknown reported; no live-reload claim | met | planted-secret tests in hermes/orca render tests |

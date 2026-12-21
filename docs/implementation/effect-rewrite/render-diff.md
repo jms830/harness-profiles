@@ -42,7 +42,8 @@ What the render produces:
 - **Fragment:** `skills.external_dirs` lists one canonical absolute skill folder per grant. The
   export is independent: no hprof state paths are used (Option A).
 - **Per grant:** whether it is mounted now, and its effect after applying the fragment: `listed`,
-  `shadowed-by-local`, `shadowed-by-create-dir`, `disabled` or `disabled-on-platform`.
+  `shadowed-by-local`, `shadowed-by-create-dir`, `unresolved-create-dir`, `disabled` or
+  `disabled-on-platform`.
 - **Diff:** add, remove and keep for each `external_dirs` entry, classified as single-skill,
   store, missing, env-reference or local.
 - **Negative controls:** a whole-store mount is reported as an A1 violation, and `${VAR}` entries
@@ -62,8 +63,8 @@ version comes from `pyproject.toml` package metadata, never by running `hermes`.
 **Real native cross-check** (clean installed Hermes v1.0.4 source, verified by Git commit). The test runs Hermes' own
 `tools.skills_tool.find_all_skills` against a disposable **copy** of the fixture profile, with a
 temp HOME and `PYTHONDONTWRITEBYTECODE=1`; the install is only read.
-- The current config's whole-store mount really exposes `s1` and `s2`.
-- After the test applies the rendered fragment, every predicted effect matches Hermes:
+- The current config's whole-store mount is expected to expose `s1` and `s2`.
+- After applying the rendered fragment, the test asserts:
   - `listed` grants appear with their canonical description;
   - the `shadowed-by-local` grant appears with the local copy's description;
   - the `disabled` grant is absent;

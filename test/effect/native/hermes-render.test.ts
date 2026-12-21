@@ -160,6 +160,48 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
   })
 
+  test.skipIf(process.platform === "win32")("retains sibling aliases for one bundle and prunes ancestor cycles", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    const canonical = path.join(w.root, "other-bundle")
+    fs.renameSync(path.join(scan, "alpha"), canonical)
+    const marker = path.join(canonical, "SKILL.md")
+    fs.writeFileSync(marker, fs.readFileSync(marker, "utf8").replace("name: alpha", "name: renamed"))
+    fs.symlinkSync(canonical, path.join(scan, "a-first"), "dir")
+    fs.symlinkSync(canonical, path.join(scan, "alpha"), "dir")
+    fs.symlinkSync(scan, path.join(canonical, "cycle"), "dir")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+    expect(r.createDir).toMatchObject({ status: "scanned", count: 1 })
+  })
+
+  test("a directory named SKILL.md does not prune support-named subdirectories", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    fs.mkdirSync(path.join(scan, "SKILL.md"))
+    fs.mkdirSync(path.join(scan, "scripts"))
+    fs.renameSync(path.join(scan, "alpha"), path.join(scan, "scripts", "alpha"))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+    expect(r.createDir).toMatchObject({ status: "scanned", count: 1 })
+  })
+
+  test.skipIf(process.platform === "win32")("resolves a symlink before its following parent segment", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    const outside = path.join(w.root, "outside")
+    fs.renameSync(scan, outside)
+    fs.mkdirSync(path.join(outside, "child"))
+    fs.symlinkSync(path.join(outside, "child"), path.join(w.hermes, "redirect"), "dir")
+    const file = path.join(w.hermes, "config.yaml")
+    const config = parseYaml(fs.readFileSync(file, "utf8"))
+    config.skills.create_dir = "redirect/.."
+    fs.writeFileSync(file, stringifyYaml(config))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+    expect(r.createDir).toMatchObject({ dir: outside, status: "scanned", count: 1 })
+  })
+
   test("a grant already present in create_dir is not a conflicting copy", () => {
     const w = withCreateDir()
     const file = path.join(w.hermes, "config.yaml")

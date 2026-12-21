@@ -31,6 +31,7 @@
  * memory files are never read.
  */
 import { Effect, FileSystem } from "effect"
+import { realpath } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml"
@@ -122,41 +123,49 @@ const isDir = (fs: FileSystem.FileSystem, p: string) =>
 /** Skills under a directory with Hermes' walk exclusions (symlinks followed, bounded, cycle-safe). */
 const walkSkills = Effect.fnUntraced(function*(root: string) {
   const fs = yield* FileSystem.FileSystem
-  const found: Array<DiscoveredSkill> = []
-  const seen = new Set<string>()
-  const stack = [root]
+  const found = new Map<string, DiscoveredSkill>()
+  const stack = [{ dir: root, ancestors: [] as ReadonlyArray<string> }]
   let visited = 0
   while (stack.length > 0 && visited < WALK_LIMIT) {
-    const dir = stack.pop()!
+    const { dir, ancestors } = stack.pop()!
     const real = yield* fs.realPath(dir).pipe(Effect.orElseSucceed(() => null))
-    if (real === null || seen.has(real)) continue
-    seen.add(real)
+    if (real === null || ancestors.some((ancestor) => inside(real, ancestor))) continue
     visited++
     const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => [] as Array<string>))
-    const hasSkill = entries.includes("SKILL.md")
-    if (hasSkill) {
-      const target = yield* fs.realPath(path.join(real, "SKILL.md")).pipe(Effect.orElseSucceed(() => null))
-      if (target !== null && inside(real, target)) {
-        const info = yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
-        if (info?.type === "File") {
-          const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
-          if (body !== null) {
-            const folder = path.basename(dir)
-            const name = nativeName(body, folder)
-            const relative = path.relative(root, dir).split(path.sep).join("/") || "."
-            found.push({ name, path: real, aliases: [name, folder, relative] })
-          }
-        }
+    const target = entries.includes("SKILL.md")
+      ? yield* fs.realPath(path.join(real, "SKILL.md")).pipe(Effect.orElseSucceed(() => null))
+      : null
+    const info = target === null ? null : yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
+    const hasSkillFile = info?.type === "File"
+    if (target !== null && hasSkillFile && inside(real, target)) {
+      const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
+      if (body !== null) {
+        const folder = path.basename(dir)
+        const name = nativeName(body, folder)
+        const relative = path.relative(root, dir).split(path.sep).join("/") || "."
+        const earlier = found.get(real)
+        const aliases = [...new Set([...(earlier?.aliases ?? []), name, folder, relative])]
+        found.set(real, { name: earlier?.name ?? name, path: real, aliases })
       }
     }
+    const chain = [...ancestors, real]
     for (const entry of [...entries].sort().reverse()) {
-      if (EXCLUDED_DIRS.has(entry) || (hasSkill && SUPPORT_DIRS.has(entry))) continue
+      if (EXCLUDED_DIRS.has(entry) || (hasSkillFile && SUPPORT_DIRS.has(entry))) continue
       const child = path.join(dir, entry)
-      if (yield* isDir(fs, child)) stack.push(child)
+      if (yield* isDir(fs, child)) stack.push({ dir: child, ancestors: chain })
     }
   }
-  return found.sort((a, b) => a.path.localeCompare(b.path))
+  return [...found.values()].sort((a, b) => a.path.localeCompare(b.path))
 })
+
+/** Resolve symlinks before parent segments, as Hermes does with Path.resolve(). */
+const resolveCreateDir = (home: string, raw: string) => {
+  const expanded = raw === "~" ? os.homedir() : raw.startsWith("~/") ? `${os.homedir()}${path.sep}${raw.slice(2)}` : raw
+  const absolute = path.isAbsolute(expanded) ? expanded : `${home}${path.sep}${expanded}`
+  return Effect.callback<string | null>((resume) => {
+    realpath.native(absolute, (error, resolved) => resume(Effect.succeed(error ? null : resolved)))
+  })
+}
 
 const asList = (value: unknown): ReadonlyArray<unknown> => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value])
 const names = (value: unknown): Array<string> => asList(value).filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean)
@@ -236,12 +245,9 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   if (createRaw) {
     if (createRaw.includes("$")) createDir = { raw: createRaw, resolved: null, status: "unresolved", skills: [] }
     else {
-      const expanded = createRaw === "~" ? os.homedir() : createRaw.startsWith("~/") ? path.join(os.homedir(), createRaw.slice(2)) : createRaw
-      const absolute = path.isAbsolute(expanded) ? expanded : path.join(home, expanded)
-      const real = yield* fs.realPath(absolute).pipe(Effect.orElseSucceed(() => absolute))
+      const real = yield* resolveCreateDir(home, createRaw)
       if (real !== localReal) {
-        const present = yield* isDir(fs, absolute)
-        createDir = present
+        createDir = real !== null && (yield* isDir(fs, real))
           ? { raw: createRaw, resolved: real, status: "scanned", skills: yield* walkSkills(real) }
           : { raw: createRaw, resolved: null, status: "missing", skills: [] }
       }
