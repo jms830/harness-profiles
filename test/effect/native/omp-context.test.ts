@@ -30,7 +30,7 @@ describe("OMP context", () => {
     }
     for (const version of [null, "19.3.0", "19.5.0", "20.0.0"]) {
       expect(refused({ grants, mcpRequested: [], version })).toBe("ready")
-      expect(describeOmpContext({ grants, mcpRequested: [], version }).limitations.at(-1)).toContain("hprof launches it anyway")
+      expect(describeOmpContext({ grants, mcpRequested: [], version }).limitations.at(-1)).toContain("ordinary launches can proceed")
     }
     expect(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }).version.status).toBe("tested")
     expect(refused({ grants, mcpRequested: ["docs"], version: "19.4.1" })).toBe("OMP_MCP_UNSUPPORTED")

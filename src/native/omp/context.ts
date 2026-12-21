@@ -103,7 +103,7 @@ const LIMITS = [
   "Grants are qualified at launch with `omp skill list` in the same context: a granted name that OMP would not load (ignoredSkills, disabled skill:<name>, skills.enabled=false) or would resolve to a non-canonical copy refuses the launch.",
   "Not curated: extensions, MCP servers, rules, context files and direct file reads remain OMP's ordinary behaviour; requested MCP selection is refused for OMP.",
   "Profile prompt: passed as literal text on qualified OMP versions. It replaces project and user APPEND_SYSTEM.md; the OMP base prompt still applies. A forwarded --append-system-prompt is refused.",
-  "Tested on OMP 19.4.1 (darwin-arm64, published package matching tag v19.4.1) and on 19.4.8 and 19.4.9 (linux-x64, installed binary); other versions are launched but unverified. By-name loading under the filter was measured on Linux x86_64 at 19.4.8 and 19.4.9 (a filtered-out skill:// read is refused); it is not covered by the test suite because it needs a model request."
+  "Tested on OMP 19.4.1 (darwin-arm64, published package matching tag v19.4.1) and on 19.4.8 and 19.4.9 (linux-x64, installed binary); ordinary launches on other versions have unverified skill curation. By-name loading under the filter was measured on Linux x86_64 at 19.4.8 and 19.4.9 (a filtered-out skill:// read is refused); it is not covered by the test suite because it needs a model request."
 ]
 
 const blocked = (reason: string): Readiness => `blocked:${reason}`
@@ -115,8 +115,8 @@ export const describeOmpContext = (input: {
 }): OmpContextDescription => {
   const names = input.grants.map((g) => g.name)
   const duplicate = names.find((name, i) => names.indexOf(name) !== i)
-  // The version is reported, never a gate (native/versions.ts).
-  const versionNote = untestedVersionNote("OMP", input.version, TESTED_OMP_VERSIONS)
+  const versionNote = untestedVersionNote("OMP", input.version, TESTED_OMP_VERSIONS,
+    "ordinary launches can proceed with unverified skill curation. A profile prompt requires separate version qualification.")
   const gates: ReadonlyArray<Readiness> = [
     input.mcpRequested.length > 0 ? blocked("omp-mcp-unsupported") : "ready",
     duplicate !== undefined ? blocked("omp-grant-name-duplicate") : "ready"

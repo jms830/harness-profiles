@@ -89,5 +89,7 @@ The generation plan includes the OMP overlay for both `apply` and `run`.
 - Hidden-skill prompt semantics beyond the command list.
 - Direct file reads are outside curation.
 - Plugin- and registry-installed skill shadows: precedence is source-read only, and qualification still compares realpaths.
-- Other OMP versions or platforms: only 19.4.1 on darwin-arm64 and 19.4.8/19.4.9 on linux-x64 are qualified, and every new OMP release is refused until someone reruns the probe and tests.
+- Skill curation was tested on OMP 19.4.1 on darwin-arm64 and 19.4.8/19.4.9 on linux-x64.
+  Ordinary launches can proceed on other versions with unverified curation. The profile prompt
+  requires OMP 19.4.1, 19.4.8, 19.4.9 or 19.6.1.
 - Windows.

@@ -356,7 +356,12 @@ export const composeOmp = Effect.fnUntraced(function*(input: {
   const nativeContext = describeOmpContext({ grants: input.grants, mcpRequested: input.mcp.map((s) => s.name), version })
   const contribution = ompLaunchContribution(nativeContext, input.target, input.prompt)
   if (Result.isFailure(contribution)) {
-    return { nativeContext, settings: {}, generated: [], launch: { refused: { code: contribution.failure.code, message: contribution.failure.message } }, limitations: nativeContext.limitations } satisfies OmpComposition
+    const { code, message } = contribution.failure
+    const limitations = [...nativeContext.limitations, message]
+    return {
+      nativeContext: { ...nativeContext, readiness: `blocked:${code.toLowerCase().replaceAll("_", "-")}`, limitations },
+      settings: {}, generated: [], launch: { refused: { code, message } }, limitations
+    } satisfies OmpComposition
   }
   const c = contribution.success
   const notices = versionNotices("OMP", nativeContext.version)
