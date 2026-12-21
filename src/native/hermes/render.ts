@@ -105,16 +105,24 @@ export interface HermesTargetFacts {
 /** Tolerant native name: frontmatter `name` when it is a string, else the folder name (agent/skill_utils.py:71-91, tools/skills_tool.py:435). */
 const nativeName = (body: string, folder: string): string => {
   const text = body.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
-  if (!text.startsWith("---\n")) return folder
-  const end = text.indexOf("\n---", 3)
-  if (end < 0) return folder
+  if (!text.startsWith("---")) return folder
+  const rest = text.slice(3)
+  const closing = /\n---[ \t\n]*\n/.exec(rest)
+  if (!closing) return folder
+  const yaml = rest.slice(0, closing.index)
   try {
-    const front = parseYaml(text.slice(4, end), { logLevel: "silent", merge: true })
+    const front = parseYaml(yaml, { logLevel: "silent", merge: true })
     return front && typeof front === "object" && typeof (front as Record<string, unknown>).name === "string"
       ? String((front as Record<string, unknown>).name)
       : folder
   } catch {
-    return folder
+    // Hermes uses the final key:value occurrence if its YAML parser fails.
+    let name = folder
+    for (const line of yaml.trim().split("\n")) {
+      const colon = line.indexOf(":")
+      if (colon >= 0 && line.slice(0, colon).trim() === "name") name = line.slice(colon + 1).trim()
+    }
+    return name
   }
 }
 

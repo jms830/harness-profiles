@@ -223,6 +223,16 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
   })
 
+  test("malformed skill frontmatter still contributes its recovered name", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    const renamed = path.join(scan, "renamed")
+    fs.renameSync(path.join(scan, "alpha"), renamed)
+    fs.writeFileSync(path.join(renamed, "SKILL.md"), "---\nname: alpha\ndescription: [\n---\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
   test.skipIf(process.platform === "win32")("local precedence follows the logical skills link", () => {
     const w = fresh({ granted: ["alpha"] })
     const local = path.join(w.hermes, "skills")
