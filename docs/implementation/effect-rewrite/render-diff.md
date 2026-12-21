@@ -46,7 +46,8 @@ What the render produces:
   `shadowed-by-local`, `shadowed-by-create-dir`, `unresolved-local`, `unresolved-create-dir`, `disabled` or
   `disabled-on-platform`.
 - **Diff:** add, remove and keep for each `external_dirs` entry, classified as single-skill,
-  store, missing, unresolved, env-reference or local.
+  store, missing, unresolved, env-reference or local. Incomplete scans report unknown exposure
+  and retain any skill names that could be read.
 - **Negative controls:** a whole-store mount is reported as an A1 violation, and `${VAR}` entries
   as unknown exposure.
 - **Not strict, with reasons:** local, bundled, hub and agent skills always load, and `disabled` is

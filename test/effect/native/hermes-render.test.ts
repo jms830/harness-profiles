@@ -239,6 +239,16 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
   })
 
+  test("Unicode whitespace after the closing fence keeps the declared name", () => {
+    const w = withCreateDir()
+    const directory = path.join(w.hermes, "agent-skills")
+    const renamed = path.join(directory, "renamed")
+    fs.renameSync(path.join(directory, "alpha"), renamed)
+    fs.writeFileSync(path.join(renamed, "SKILL.md"), "---\nname: alpha\ndescription: Unicode fence fixture\n---\u00a0\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
   test("catalog aliases only use frontmatter closed within the first 4,000 characters", () => {
     const w = withCreateDir()
     const scan = path.join(w.hermes, "agent-skills")
@@ -496,6 +506,19 @@ describe("hprof render hermes: skills.create_dir tier", () => {
         name: "alpha", afterApply: tier === "skills" ? "unresolved-local" : "unresolved-create-dir"
       })
     }
+  })
+
+  test.skipIf(process.platform === "win32")("incomplete external scans cannot imply an empty mount", () => {
+    const w = fresh()
+    const external = path.join(w.root, "external")
+    const bundle = path.join(external, "linked")
+    fs.mkdirSync(bundle, { recursive: true })
+    fs.writeFileSync(path.join(external, "outside.md"), "---\nname: beta\ndescription: boundary fixture\n---\n")
+    fs.symlinkSync("../outside.md", path.join(bundle, "SKILL.md"))
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), stringifyYaml({ skills: { external_dirs: [external] } }))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.diff.externalDirs.remove).toEqual([{ raw: external, kind: "unresolved", names: [], incomplete: true }])
+    expect(r.negativeControls).toMatchObject([{ raw: external, finding: expect.stringContaining("exposure is unknown") }])
   })
 
   test("only regular SKILL.md files contained within their own bundles count", () => {

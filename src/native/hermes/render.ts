@@ -71,6 +71,7 @@ export interface ExternalDirFact {
   readonly raw: string
   readonly resolved: string | null
   readonly kind: ExternalDirKind
+  readonly incomplete?: boolean
   /** Skill names found (single-skill: one; store: all found, bounded). */
   readonly names: ReadonlyArray<string>
 }
@@ -124,7 +125,7 @@ type CatalogName = string | typeof FOLDER_ALIASES_ONLY | null
 const nativeName = (text: string, folder: string): CatalogName => {
   if (!text.startsWith("---")) return folder
   const rest = text.slice(3)
-  const closing = /\n---[ \t\n]*\n/.exec(rest)
+  const closing = /\n---[\p{White_Space}\x1c-\x1f]*\n/u.exec(rest)
   if (!closing) return folder
   const yaml = rest.slice(0, closing.index)
   try {
@@ -360,9 +361,10 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       externalDirs.push({ raw, resolved, kind: "local-skills-dir", names: [] })
       continue
     }
-    const { skills } = yield* walkSkills(resolved)
+    const { skills, incomplete } = yield* walkSkills(resolved)
     const single = skills.some((skill) => skill.path === resolved)
-    externalDirs.push({ raw, resolved, kind: single ? "single-skill" : skills.length === 0 ? "empty" : "store", names: skills.map((s) => s.name) })
+    const kind = single ? "single-skill" : skills.length > 0 ? "store" : incomplete ? "unresolved" : "empty"
+    externalDirs.push({ raw, resolved, kind, names: skills.map((s) => s.name), ...(incomplete ? { incomplete: true } : {}) })
   }
 
   const platformDisabled: Record<string, ReadonlyArray<string>> = {}
@@ -511,7 +513,7 @@ export interface HermesRender {
   readonly diff: {
     readonly externalDirs: {
       readonly add: ReadonlyArray<string>
-      readonly remove: ReadonlyArray<{ readonly raw: string; readonly kind: ExternalDirKind; readonly names: ReadonlyArray<string> }>
+      readonly remove: ReadonlyArray<Pick<ExternalDirFact, "raw" | "kind" | "names" | "incomplete">>
       readonly keep: ReadonlyArray<string>
     }
     readonly changed: boolean
@@ -609,11 +611,13 @@ export const renderHermes = (input: {
   const desiredSet = new Set(desired)
   const remove = facts.externalDirs
     .filter((d) => d.resolved === null || !desiredSet.has(d.resolved))
-    .map((d) => ({ raw: d.raw, kind: d.kind, names: d.kind === "store" || d.kind === "single-skill" ? d.names : [] }))
+    .map(({ raw, kind, names, incomplete }) => ({ raw, kind, names, ...(incomplete ? { incomplete: true } : {}) }))
   const keep = desired.filter((p) => current.has(p))
   const add = desired.filter((p) => !current.has(p))
   const negativeControls = facts.externalDirs.flatMap((d) =>
-    d.kind === "store"
+    d.incomplete
+      ? [{ raw: d.raw, finding: "external mount scan was incomplete; its full skill exposure is unknown" }]
+      : d.kind === "store"
       ? [{ raw: d.raw, finding: `whole-store mount exposes ${d.names.length} skill(s) including ungranted and future additions (A1 violation); replace with single-skill mounts` }]
       : d.kind === "env-reference"
       ? [{ raw: d.raw, finding: "environment reference not evaluated; its exposure is unknown" }]
