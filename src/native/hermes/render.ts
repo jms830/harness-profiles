@@ -31,7 +31,6 @@
  * memory files are never read.
  */
 import { Effect, FileSystem } from "effect"
-import { realpath } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml"
@@ -132,12 +131,15 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
     if (real === null || ancestors.some((ancestor) => inside(real, ancestor))) continue
     visited++
     const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => [] as Array<string>))
-    const target = entries.includes("SKILL.md")
+    const hasMarker = entries.includes("SKILL.md")
+    const target = hasMarker
       ? yield* fs.realPath(path.join(real, "SKILL.md")).pipe(Effect.orElseSucceed(() => null))
       : null
     const info = target === null ? null : yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
-    const hasSkillFile = info?.type === "File"
-    if (target !== null && hasSkillFile && inside(real, target)) {
+    // A dangling marker still prunes support directories in Hermes. Only
+    // resolved, regular in-bundle markers are safe to read.
+    const prunesSupport = hasMarker && info?.type !== "Directory"
+    if (target !== null && info?.type === "File" && inside(real, target)) {
       const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
       if (body !== null) {
         const folder = path.basename(dir)
@@ -150,7 +152,7 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
     }
     const chain = [...ancestors, real]
     for (const entry of [...entries].sort().reverse()) {
-      if (EXCLUDED_DIRS.has(entry) || (hasSkillFile && SUPPORT_DIRS.has(entry))) continue
+      if (EXCLUDED_DIRS.has(entry) || (prunesSupport && SUPPORT_DIRS.has(entry))) continue
       const child = path.join(dir, entry)
       if (yield* isDir(fs, child)) stack.push({ dir: child, ancestors: chain })
     }
@@ -159,13 +161,23 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
 })
 
 /** Resolve symlinks before parent segments, as Hermes does with Path.resolve(). */
-const resolveCreateDir = (home: string, raw: string) => {
+const resolveCreateDir = Effect.fnUntraced(function*(home: string, raw: string) {
+  const fs = yield* FileSystem.FileSystem
   const expanded = raw === "~" ? os.homedir() : raw.startsWith("~/") ? `${os.homedir()}${path.sep}${raw.slice(2)}` : raw
   const absolute = path.isAbsolute(expanded) ? expanded : `${home}${path.sep}${expanded}`
-  return Effect.callback<string | null>((resume) => {
-    realpath.native(absolute, (error, resolved) => resume(Effect.succeed(error ? null : resolved)))
-  })
-}
+  const { root } = path.parse(absolute)
+  const separators = process.platform === "win32" ? /[\\/]+/ : /\/+/
+  let directory = root
+  for (const part of absolute.slice(root.length).split(separators)) {
+    if (part === "..") {
+      const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory))
+      directory = path.dirname(resolved)
+    } else {
+      directory = path.join(directory, part)
+    }
+  }
+  return yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => null))
+})
 
 const asList = (value: unknown): ReadonlyArray<unknown> => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value])
 const names = (value: unknown): Array<string> => asList(value).filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean)

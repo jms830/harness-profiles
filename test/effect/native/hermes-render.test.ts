@@ -186,6 +186,17 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.createDir).toMatchObject({ status: "scanned", count: 1 })
   })
 
+  test.skipIf(process.platform === "win32")("a dangling skill marker still prunes support directories", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    fs.symlinkSync(path.join(scan, "missing"), path.join(scan, "SKILL.md"))
+    fs.mkdirSync(path.join(scan, "scripts"))
+    fs.renameSync(path.join(scan, "alpha"), path.join(scan, "scripts", "alpha"))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
+    expect(r.createDir).toMatchObject({ status: "scanned", count: 0 })
+  })
+
   test.skipIf(process.platform === "win32")("resolves a symlink before its following parent segment", () => {
     const w = withCreateDir()
     const scan = path.join(w.hermes, "agent-skills")
