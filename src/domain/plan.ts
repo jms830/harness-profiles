@@ -181,7 +181,7 @@ const nativeControls = (agent: AgentId, v2: boolean, piRoute?: string, prompt = 
     : v2 && agent === "claude"
     ? ["CLAUDE_CONFIG_DIR exactly as ordinary sessions (shared) or the private root (isolated)", "--setting-sources ''", "--settings <generation/settings.json>", "--plugin-dir <generation> (skills/<id> links, .claude-plugin/plugin.json)", ...(prompt ? ["--append-system-prompt <profile prompt>"] : []), "--mcp-config <generated> --strict-mcp-config"]
     : v2 && agent === "omp"
-    ? ["ordinary OMP context (no --profile/--alias)", "--config <generation>/hprof-omp.yml (skills.customDirectories = the generation's granted links)", "--skills=<granted names> (or --no-skills when none)", ...(prompt ? ["--append-system-prompt <generation>/hprof-profile-prompt.md (profile prompt)"] : []), "launch-time qualification: omp skill list"]
+    ? ["ordinary OMP context (no --profile/--alias)", "--config <generation>/hprof-omp.yml (skills.customDirectories = the generation's granted links)", "--skills=<granted names> (or --no-skills when none)", ...(prompt ? ["--append-system-prompt <literal profile prompt; replaces APPEND_SYSTEM.md>"] : []), "launch-time qualification: omp skill list"]
     : v2 && agent === "codex"
     ? ["private CODEX_HOME", "owned auth.json link to the base (shared, file store only)", `-c overlays: cli_auth_credentials_store, model/provider preferences, developer_instructions ${prompt ? "profile prompt then skill references" : "skill references"}, mcp_servers`]
     : agent === "pi"
