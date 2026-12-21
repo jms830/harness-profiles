@@ -53,6 +53,9 @@ const HERMES_QUALIFIED_COMMIT = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
 class HermesFloat {
   constructor(readonly value: number) {}
 }
+class HermesTimestamp {
+  constructor(readonly text: string) {}
+}
 
 const YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
 const YAML_INT_TAG = "tag:yaml.org,2002:int"
@@ -129,12 +132,14 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
         throw new Error("invalid Hermes boolean")
       }
     }
-    const hasTimestamp = tags.some((tag) =>
-      typeof tag === "string" ? tag === "timestamp" : tag.tag === YAML_TIMESTAMP_TAG)
+    const timestamp: ScalarTag = {
+      tag: YAML_TIMESTAMP_TAG, default: true,
+      test: /^(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d*)?(?:[ \t]*(?:Z|[+-]\d{1,2}(?::\d{2})?))?)$/,
+      resolve: (source) => new HermesTimestamp(hermesTimestampText(source))
+    }
     return [
-      ...tags.filter((tag) => typeof tag === "string" || (tag.tag !== YAML_INT_TAG && tag.tag !== YAML_FLOAT_TAG)),
-      ...(hasTimestamp ? [] : ["timestamp" as const]),
-      integer, float, explicitNumericTag(integer), explicitNumericTag(float), boolean
+      ...tags.filter((tag) => typeof tag === "string" || ![YAML_INT_TAG, YAML_FLOAT_TAG, YAML_TIMESTAMP_TAG].includes(tag.tag)),
+      integer, float, explicitNumericTag(integer), explicitNumericTag(float), boolean, timestamp, { ...timestamp, default: false }
     ]
   }
 }
@@ -203,19 +208,8 @@ export interface HermesTargetFacts {
   readonly sensitiveFiles: ReadonlyArray<string>
 }
 
-class HermesTimestamp {
-  constructor(readonly text: string) {}
-}
-
 class HermesLoaderDependent {
   constructor(readonly source: string, readonly values: ReadonlyArray<unknown>) {}
-}
-
-const nativeYamlValue = (value: unknown, source: string, tag: string | undefined): unknown => {
-  if (!(value instanceof Date)) return value
-  // Hermes's implicit timestamp resolver leaves unpadded bare dates as text.
-  const unpaddedDate = tag === undefined && source.length < 10 && /^\d{4}-\d{1,2}-\d{1,2}$/.test(source)
-  return unpaddedDate ? source : new HermesTimestamp(hermesTimestampText(source))
 }
 
 const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown; configMayRecover: boolean } => {
@@ -229,8 +223,7 @@ const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown
     Scalar(_, node, ancestors) {
       const source = node.source
       if (source === undefined) return
-      const value = nativeYamlValue(node.value, source, node.tag)
-      node.value = value
+      const value = node.value
       // With an explicit YAML 1.2 directive Hermes's pure loader follows the
       // directive, while its C loader can still resolve values as 1.1.
       const parent = ancestors.at(-1)
@@ -246,7 +239,7 @@ const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown
         if (value === REJECTED_NUMERIC_TAG) throw new Error("invalid Hermes numeric tag")
         return
       }
-      const alternate = nativeYamlValue(legacy.contents.value, source, node.tag)
+      const alternate = legacy.contents.value
       if (value === REJECTED_NUMERIC_TAG || alternate === REJECTED_NUMERIC_TAG) {
         if (value === alternate) throw new Error("invalid Hermes numeric tag")
         configMayRecover = true
@@ -482,18 +475,23 @@ const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string)
 })
 
 const hermesTimestampText = (source: string): string => {
-  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt \t]+(\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d+))?(?:[ \t]*(Z|[+-]\d{1,2}(?::\d{2})?))?)?$/.exec(source)
-  if (match === null) return source
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:(?:[Tt]|[ \t]+)(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d*))?(?:[ \t]*(Z|[+-]\d{1,2}(?::\d{2})?))?)?$/.exec(source)
+  if (match === null) throw new Error("invalid Hermes timestamp")
   const [, year, month, day, hour, minute, second, fraction, zone] = match
   const twoDigits = (component: string) => component.padStart(2, "0")
   const date = `${year}-${twoDigits(month!)}-${twoDigits(day!)}`
+  const time = hour === undefined ? "00:00:00" : `${twoDigits(hour)}:${minute}:${second}`
+  const local = `${date}T${time}`
+  const utc = Date.parse(`${local}Z`)
+  if (year === "0000" || !Number.isFinite(utc) || !new Date(utc).toISOString().startsWith(local)) {
+    throw new Error("invalid Hermes timestamp")
+  }
   if (hour === undefined) return date
-  const time = `${twoDigits(hour)}:${twoDigits(minute!)}:${twoDigits(second!)}`
   const roundUp = Number(fraction?.[6] ?? "0") >= 5 ? 1 : 0
   const microseconds = Number(fraction?.padEnd(6, "0").slice(0, 6) ?? "0") + roundUp
   let rendered = `${date} ${time}`
   if (microseconds === 1_000_000) {
-    const nextSecond = new Date(Date.parse(`${date}T${time}Z`) + 1000)
+    const nextSecond = new Date(utc + 1000)
     const iso = nextSecond.toISOString()
     if (iso.startsWith("+")) throw new Error("Hermes timestamp is outside the supported year range")
     rendered = iso.slice(0, 19).replace("T", " ")
@@ -503,8 +501,10 @@ const hermesTimestampText = (source: string): string => {
   if (zone === undefined) return rendered
   if (zone === "Z") return `${rendered}+00:00`
   const [zoneHour, zoneMinute = "00"] = zone.slice(1).split(":")
-  const sign = Number(zoneHour) === 0 && Number(zoneMinute) === 0 ? "+" : zone[0]
-  return `${rendered}${sign}${twoDigits(zoneHour!)}:${zoneMinute}`
+  const offset = Number(zoneHour) * 60 + Number(zoneMinute)
+  if (offset >= 1440) throw new Error("invalid Hermes timestamp offset")
+  const sign = offset === 0 ? "+" : zone[0]
+  return `${rendered}${sign}${twoDigits(String(Math.floor(offset / 60)))}:${twoDigits(String(offset % 60))}`
 }
 
 const hermesFloatText = (value: number): string => {

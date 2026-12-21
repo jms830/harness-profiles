@@ -212,6 +212,7 @@ describe("hprof render hermes", () => {
     fs.writeFileSync(w.file, JSON.stringify(w.manifest))
     for (const [tag, raw, possiblePath] of [
       ["!!int 08", "08", "8"],
+      ["!!int 1:20", "1:20", "80"],
       ['!!float "1:20"', "1:20", "80.0"]
     ] as const) {
       fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${tag}, alpha]\n  disabled: [${tag}, alpha]\n`)
@@ -288,6 +289,8 @@ describe("hprof render hermes", () => {
     const w = fresh()
     const timestamps = [
       ["2026-12-21 14:30:00", "2026-12-21 14:30:00"],
+      ["2026-12-21T00:0:0Z", "2026-12-21T00:0:0Z"],
+      ["2026-12-21T14:30:00.Z", "2026-12-21 14:30:00+00:00"],
       ["2026-12-21T14:30:59.9999999Z", "2026-12-21 14:31:00+00:00"],
       ["2026-12-31T23:59:59.9999995-08:00", "2027-01-01 00:00:00-08:00"],
       ["2026-12-21T14:30:59.1234565Z", "2026-12-21 14:30:59.123457+00:00"]
