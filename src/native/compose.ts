@@ -13,7 +13,7 @@ import { Context, Effect, Result } from "effect"
 import { execFile } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import {
   describePiContext,
   inspectPiContext,
@@ -28,7 +28,7 @@ import {
 import { PI_MCP_MODULE, piMcpLaunchContribution, requiredEnvNames, type SelectedMcpServer } from "./pi/mcp.ts"
 import { claudeMcpLaunchContribution } from "./claude/mcp.ts"
 import { renderCodexMcpOverlays } from "./codex/mcp.ts"
-import { describeOmpContext, type OmpContextDescription, type OmpGrant, ompLaunchContribution, OMP_PROMPT_NOTICE } from "./omp/context.ts"
+import { describeOmpContext, type OmpContextDescription, type OmpGrant, OmpContextError, ompLaunchContribution, OMP_PROMPT_NOTICE, ompWindowsCommandLineIssue } from "./omp/context.ts"
 import { untestedVersionNote } from "./versions.ts"
 import {
   claudeLaunchContribution,
@@ -346,6 +346,8 @@ export interface OmpComposition {
 
 export const composeOmp = Effect.fnUntraced(function*(input: {
   readonly target: { readonly executable: string; readonly prefixArgs: ReadonlyArray<string> }
+  readonly viewRoot: string
+  readonly platform?: NodeJS.Platform
   readonly grants: ReadonlyArray<OmpGrant>
   readonly mcp: ReadonlyArray<SelectedMcpServer>
   /** Resolved profile prompt text (domain/prompt.ts), appended to OMP's default prompt. */
@@ -354,7 +356,15 @@ export const composeOmp = Effect.fnUntraced(function*(input: {
   const versions = yield* NativeVersion
   const version = yield* versions.read(input.target.executable, input.target.prefixArgs, "omp")
   const nativeContext = describeOmpContext({ grants: input.grants, mcpRequested: input.mcp.map((s) => s.name), version })
-  const contribution = ompLaunchContribution(nativeContext, input.target, input.prompt)
+  const contribution = Result.flatMap(ompLaunchContribution(nativeContext, input.target, input.prompt), (launch) => {
+    if ((input.platform ?? process.platform) !== "win32") return Result.succeed(launch)
+    // The final generation id is a 64-character hexadecimal hash. A
+    // placeholder of the same shape has the same Windows quoting cost.
+    const generation = win32.join(input.viewRoot, "0".repeat(64))
+    const args = launch.args.map((arg) => typeof arg === "string" ? arg : win32.join(generation, arg.generated))
+    const message = ompWindowsCommandLineIssue(launch.executable, args)
+    return message === null ? Result.succeed(launch) : Result.fail(new OmpContextError({ code: "LAUNCH_ARGUMENT_TOO_LARGE", message }))
+  })
   if (Result.isFailure(contribution)) {
     const { code, message } = contribution.failure
     const limitations = [...nativeContext.limitations, message]

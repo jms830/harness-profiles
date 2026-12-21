@@ -9,7 +9,6 @@ import * as path from "node:path"
 import { applyBindings, manifestOrigins, SelectedBindings, splitManifest } from "../../../src/domain/bindings.ts"
 import { previewConfiguration } from "../../../src/workspace/configure.ts"
 import { nativeInvocation } from "../../../src/launch/invocation.ts"
-import { planContribution } from "../../../src/launch/contributor.ts"
 import { redactPromptText } from "../../../src/cli/workspace.ts"
 import { validatePortable } from "../../../src/workspace/portable.ts"
 import { loadManifest, validateManifestData } from "../../../src/domain/manifest.ts"
@@ -178,7 +177,10 @@ test("Windows rejects an oversized OMP command line before creating the view", a
   f.data.targets.omp = { executable: "omp.exe", env: [] }
   f.save()
   const p = await plan(f.file, "omp")
-  const contribution = planContribution(p, path.join(p.viewRoot, p.id))
+  const contribution = {
+    env: {}, envNames: [], args: [], generated: [], readiness: { ok: true },
+    replaceBaseArgs: { executable: "omp.exe", prefixArgs: [], args: ["launch", "--append-system-prompt", `${"x".repeat(40_000)}\n`] }
+  }
   const windows = nativeInvocation(p, path.join(p.viewRoot, p.id), [], "win32", contribution)
   expect(Result.isFailure(windows) && windows.failure.code).toBe("LAUNCH_ARGUMENT_TOO_LARGE")
   expect(Result.isSuccess(nativeInvocation(p, path.join(p.viewRoot, p.id), [], "linux", contribution))).toBe(true)

@@ -43,6 +43,23 @@ export const TESTED_OMP_VERSIONS: ReadonlyArray<string> = ["19.4.1", "19.4.8", "
 // These releases take the multiline literal path before looking at the filesystem.
 const LITERAL_PROMPT_VERSIONS = new Set(["19.4.1", "19.4.8", "19.4.9", "19.6.1"])
 export const OMP_PROMPT_NOTICE = "hprof: the OMP profile prompt replaces project and user APPEND_SYSTEM.md; OMP's base prompt still applies."
+// CreateProcessW counts the executable, spaces, argv quoting, and the NUL in
+// UTF-16 units. Backslashes are doubled before a literal or closing quote.
+const WINDOWS_COMMAND_LINE_MAX_UNITS = 32_767
+const windowsArgumentUnits = (arg: string): number => {
+  if (arg.length > 0 && !/[\s"]/.test(arg)) return arg.length
+  let units = arg.length + 2
+  for (const [escaped] of arg.matchAll(/\\*(?:"|$)/g)) units += escaped.length
+  return units
+}
+const windowsCommandLineUnits = (executable: string, args: ReadonlyArray<string>): number =>
+  windowsArgumentUnits(executable) + 1 + args.reduce((total, arg) => total + 1 + windowsArgumentUnits(arg), 0)
+
+export const ompWindowsCommandLineIssue = (executable: string, args: ReadonlyArray<string>): string | null =>
+  windowsCommandLineUnits(executable, args) > WINDOWS_COMMAND_LINE_MAX_UNITS
+    ? `the OMP command line exceeds ${WINDOWS_COMMAND_LINE_MAX_UNITS} UTF-16 units on Windows; shorten the profile prompt or forwarded arguments`
+    : null
+
 export const OMP_OVERLAY_FILE = "hprof-omp.yml"
 /** First positional words OMP treats as subcommands, aliases included (cli-commands.ts at v19.4.1 through v19.4.9); never forwarded. */
 export const OMP_SUBCOMMANDS: ReadonlyArray<string> = [
@@ -64,7 +81,7 @@ export const OmpContextPolicy = Schema.Struct({
 }).annotate({ message: "OMP native context: expected object" })
 export type OmpContextPolicy = typeof OmpContextPolicy.Type
 
-export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED", "OMP_PROMPT_UNQUALIFIED", "OMP_PROMPT_TOO_LARGE"])
+export const OmpContextCode = Schema.Literals(["OMP_MCP_UNSUPPORTED", "OMP_GRANT_NAME_DUPLICATE", "OMP_GRANT_UNAVAILABLE", "OMP_QUALIFICATION_FAILED", "OMP_PROMPT_UNQUALIFIED", "OMP_PROMPT_TOO_LARGE", "LAUNCH_ARGUMENT_TOO_LARGE"])
 export class OmpContextError extends Schema.TaggedError<OmpContextError>()("OmpContextError", {
   code: OmpContextCode,
   message: Schema.String

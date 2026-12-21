@@ -7,6 +7,7 @@
 import { Result } from "effect"
 import * as path from "node:path"
 import type { AgentId } from "../domain/manifest.ts"
+import { ompWindowsCommandLineIssue } from "../native/omp/context.ts"
 import type { GeneratedFile } from "../views/transactions.ts"
 import { LaunchError, launchError } from "./errors.ts"
 import { checkForwarded, type MergeUse } from "./native-args/check.ts"
@@ -125,18 +126,6 @@ export const checkExecutable = (executable: string, platform: NodeJS.Platform): 
 /** Longest single argument Linux accepts (MAX_ARG_STRLEN 131072 bytes, terminating NUL included); other platforms have no per-argument limit. */
 export const NATIVE_ARGUMENT_MAX_BYTES = 131_071
 
-// CreateProcessW counts the executable, spaces, argv quoting, and the NUL in
-// UTF-16 units. Backslashes are doubled before a literal or closing quote.
-const WINDOWS_COMMAND_LINE_MAX_UNITS = 32_767
-const windowsArgumentUnits = (arg: string): number => {
-  if (arg.length > 0 && !/[\s"]/.test(arg)) return arg.length
-  let units = arg.length + 2
-  for (const [escaped] of arg.matchAll(/\\*(?:"|$)/g)) units += escaped.length
-  return units
-}
-const windowsCommandLineUnits = (executable: string, args: ReadonlyArray<string>): number =>
-  windowsArgumentUnits(executable) + 1 + args.reduce((total, arg) => total + 1 + windowsArgumentUnits(arg), 0)
-
 /** Literal executable/argv/cwd for the native child; argv is never shell-joined. */
 export const nativeInvocation = (
   plan: LaunchPlan,
@@ -166,12 +155,8 @@ export const nativeInvocation = (
       ))
     }
     const args = [...merged.curated, ...merged.forwarded]
-    if (platform === "win32" && plan.agent === "omp" && windowsCommandLineUnits(executable, args) > WINDOWS_COMMAND_LINE_MAX_UNITS) {
-      return Result.fail(launchError(
-        "LAUNCH_ARGUMENT_TOO_LARGE",
-        `the OMP command line exceeds ${WINDOWS_COMMAND_LINE_MAX_UNITS} UTF-16 units on Windows; shorten the profile prompt or forwarded arguments`
-      ))
-    }
+    const windowsIssue = platform === "win32" && plan.agent === "omp" ? ompWindowsCommandLineIssue(executable, args) : null
+    if (windowsIssue !== null) return Result.fail(launchError("LAUNCH_ARGUMENT_TOO_LARGE", windowsIssue))
     return Result.succeed({ executable, args, cwd: plan.cwd, extensions: merges, unlisted })
   }
   const paths = platform === "win32" ? path.win32 : path.posix
