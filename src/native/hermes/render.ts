@@ -34,7 +34,7 @@
 import { Effect, FileSystem, Result } from "effect"
 import * as os from "node:os"
 import * as path from "node:path"
-import { isScalar, parseDocument, stringify as stringifyYaml, visit, type ScalarTag } from "yaml"
+import { parseDocument, stringify as stringifyYaml, visit, type ScalarTag } from "yaml"
 import { inside } from "../../domain/paths.ts"
 import {
   type GrantedSkill,
@@ -56,57 +56,60 @@ class HermesFloat {
 
 const YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
 const YAML_INT_TAG = "tag:yaml.org,2002:int"
-const wrapFloat = (parsed: unknown): unknown => {
-  const value = isScalar(parsed) ? parsed.value : parsed
-  return typeof value === "number" ? new HermesFloat(value) : parsed
+/** Numeric constructors for the YAML 1.1/1.2 modes of Hermes's pinned ruamel loader. */
+const hermesInteger = (source: string, yaml11: boolean): bigint => {
+  const negative = source.startsWith("-")
+  const value = source.replace(/^[+-]|_/g, "")
+  let magnitude: bigint
+  if (/^0[box]/.test(value)) {
+    magnitude = BigInt(value)
+  } else if (yaml11 && /^0[0-7]*$/.test(value)) {
+    magnitude = BigInt(`0o${value}`)
+  } else if (yaml11 && /^\d+(?::\d+)+$/.test(value)) {
+    magnitude = value.split(":").reduce((total, part) => total * 60n + BigInt(part), 0n)
+  } else {
+    if (!/^[+-]?\d+$/.test(value.trim())) throw new Error("invalid Hermes integer")
+    magnitude = BigInt(value.trim())
+  }
+  return negative ? -magnitude : magnitude
+}
+
+const hermesFloat = (source: string, yaml11: boolean): HermesFloat => {
+  const value = source.trim().replaceAll("_", "").toLowerCase()
+  if (/^[-+]?\.?nan$/.test(value)) return new HermesFloat(NaN)
+  if (/^[-+]?(?:\.inf|inf(?:inity)?)$/.test(value)) return new HermesFloat(value.startsWith("-") ? -Infinity : Infinity)
+  if (yaml11 && /^[-+]?\d+(?::\d+)+(?:\.\d*)?$/.test(value)) {
+    const parts = value.replace(/^[-+]/, "").split(":")
+    const magnitude = parts.reduce((total, part) => total * 60 + Number(part), 0)
+    return new HermesFloat(value.startsWith("-") ? -magnitude : magnitude)
+  }
+  if (!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/.test(value)) throw new Error("invalid Hermes float")
+  return new HermesFloat(Number(value))
 }
 
 const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
-  version: "1.1", logLevel: "silent", merge: true, intAsBigInt: true,
-  // JavaScript uses one numeric type for integers and floats. Hermes's list
-  // conversion distinguishes them, so keep the type selected by the parser.
+  version: "1.1", logLevel: "silent", merge: true,
   customTags: (tags) => {
-    const isFloat = (tag: (typeof tags)[number]): tag is ScalarTag & { tag: typeof YAML_FLOAT_TAG } =>
-      typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_FLOAT_TAG
-    const nativeFloats = tags.filter(isFloat)
     const yaml11 = tags.some((tag) => typeof tag !== "string" && tag.tag === YAML_INT_TAG && tag.format === "TIME")
-    const explicitFloat: ScalarTag = {
-      tag: YAML_FLOAT_TAG,
-      default: false,
-      resolve(source, onError, options) {
-        const value = source.trim()
-        const native = nativeFloats.find((tag) => tag.test?.test(value))
-        if (native) return wrapFloat(native.resolve(value, onError, options))
-        if (/^[-+]?nan$/i.test(value)) return new HermesFloat(NaN)
-        if (/^[-+]?inf(?:inity)?$/i.test(value)) return new HermesFloat(value.startsWith("-") ? -Infinity : Infinity)
-        if (/^[-+]?\d[\d_]*$/.test(value)) return new HermesFloat(Number(value.replaceAll("_", "")))
-        if (yaml11 && /^[-+]?\d[\d_]*(?::\d[\d_]*)+$/.test(value)) {
-          const parts = value.replace(/^[+-]|_/g, "").split(":")
-          const magnitude = parts.reduce((total, part) => total * 60 + Number(part), 0)
-          return new HermesFloat(value.startsWith("-") ? -magnitude : magnitude)
-        }
-        onError("invalid explicit float")
-        return source
-      }
+    const integer: ScalarTag = {
+      tag: YAML_INT_TAG, default: true,
+      test: yaml11
+        ? /^[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|0[0-7_]*|[1-9][\d_]*(?::[0-5]?\d)*)$/
+        : /^[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|0o[0-7_]+|\d[\d_]*)$/,
+      resolve: (source) => hermesInteger(source, yaml11)
     }
+    const float: ScalarTag = {
+      tag: YAML_FLOAT_TAG, default: true,
+      test: yaml11
+        ? /^(?:[-+]?\d[\d_]*\.[\d_]*(?:[eE][-+]?\d+)?|[-+]?\d[\d_]*[eE][-+]?\d+|\.[\d_]+(?:[eE][-+]\d+)?|[-+]?\d[\d_]*(?::[0-5]?\d)+\.[\d_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/
+        : /^(?:[-+]?\d[\d_]*\.[\d_]*(?:[eE][-+]?\d+)?|[-+]?\d[\d_]*[eE][-+]?\d+|[-+]?\.[\d_]+(?:[eE][-+]\d+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/,
+      resolve: (source) => hermesFloat(source, yaml11)
+    }
+    // Explicit tags use the constructors even when the scalar wouldn't
+    // select the tag implicitly (for example, !!float " 1 ").
     return [
-      ...tags.map((tag) => {
-        if (isFloat(tag)) {
-          return { ...tag, resolve: ((source, onError, options) => wrapFloat(tag.resolve(source, onError, options))) satisfies ScalarTag["resolve"] }
-        }
-        // A leading zero is octal in YAML 1.1. Leave invalid octal values
-        // such as 08 as strings instead of reinterpreting them as decimal.
-        if (yaml11 && typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_INT_TAG) {
-          if (tag.format === undefined) return { ...tag, test: /^[-+]?(?:0|[1-9][0-9_]*)$/ }
-          if (tag.format === "TIME") return { ...tag, test: /^[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+$/ }
-          if (tag.format === "OCT") {
-            return { ...tag, resolve: ((source, onError, options) => /^[-+]?0_+$/.test(source)
-              ? 0n : tag.resolve(source, onError, options)) satisfies ScalarTag["resolve"] }
-          }
-        }
-        return tag
-      }),
-      explicitFloat
+      ...tags.filter((tag) => typeof tag === "string" || (tag.tag !== YAML_INT_TAG && tag.tag !== YAML_FLOAT_TAG)),
+      integer, float, { ...integer, default: false }, { ...float, default: false }
     ]
   }
 }

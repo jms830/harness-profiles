@@ -152,9 +152,9 @@ describe("hprof render hermes", () => {
   test("explicit YAML 1.1 floats handle spaces and sexagesimal integers", () => {
     const w = fresh()
     const config = path.join(w.hermes, "config.yaml")
-    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", 0_]\n')
+    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", !!float ".iNf", !!int " 010 ", 0_]\n')
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "0"])
+    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "inf", "10", "0"])
   })
 
   test("explicit YAML 1.2 does not guess which loader resolves a legacy octal", () => {
@@ -162,11 +162,28 @@ describe("hprof render hermes", () => {
     const bundle = path.join(w.skills, "8")
     fs.renameSync(path.join(w.skills, "alpha"), bundle)
     fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "8"\ndescription: fixture\n---\n')
-    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "%YAML 1.2\n---\nskills:\n  external_dirs: [010]\n  disabled: [010]\n")
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "%YAML 1.2\n---\nskills:\n  external_dirs: [010, 0b10]\n  disabled: [010]\n")
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.externalDirs.remove).toEqual([{ raw: "010", kind: "unresolved", possiblePaths: ["8", "10"], names: [] }])
+    expect(r.diff.externalDirs.remove).toEqual([
+      { raw: "010", kind: "unresolved", possiblePaths: ["8", "10"], names: [] },
+      { raw: "2", kind: "missing", names: [] }
+    ])
     expect(r.negativeControls[0].finding).toContain("exposure is unknown")
     expect(r.grants[0]).toMatchObject({ name: "8", afterApply: "unresolved-disabled" })
+  })
+
+  test("bare dot and exponent-like paths are literal rather than NaN", () => {
+    const w = fresh({ granted: ["e3"] })
+    const bundle = path.join(w.hermes, "e3")
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), "---\nname: e3\ndescription: fixture\n---\n")
+    w.manifest.sources.authored.root = w.hermes
+    fs.writeFileSync(w.file, JSON.stringify(w.manifest))
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "skills:\n  external_dirs: [., e3]\n  disabled: [e3]\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "e3", mountedNow: true, afterApply: "disabled" })
+    expect(r.diff.externalDirs.remove).toMatchObject([{ raw: ".", kind: "store" }])
+    expect(r.negativeControls[0].finding).toContain("A1 violation")
   })
 
   test("bare zero-led sexagesimal paths stay literal but decimal forms remain floats", () => {
