@@ -135,6 +135,21 @@ describe("hprof render hermes", () => {
     }
   })
 
+  test("explicit YAML 1.1 floats handle spaces and sexagesimal integers", () => {
+    const w = fresh()
+    const config = path.join(w.hermes, "config.yaml")
+    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", 0_]\n')
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "0"])
+  })
+
+  test("an explicit YAML 1.2 directive retains decimal integer resolution", () => {
+    const w = fresh()
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "%YAML 1.2\n---\nskills:\n  external_dirs: [010]\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.diff.externalDirs.remove).toMatchObject([{ raw: "10", kind: "missing" }])
+  })
+
   test("invalid octal spellings remain literal mount paths and skill names", () => {
     const w = fresh({ granted: ["08"] })
     const bundle = path.join(w.hermes, "08")

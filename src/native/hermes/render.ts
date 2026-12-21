@@ -69,13 +69,20 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
     const isFloat = (tag: (typeof tags)[number]): tag is ScalarTag & { tag: typeof YAML_FLOAT_TAG } =>
       typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_FLOAT_TAG
     const nativeFloats = tags.filter(isFloat)
+    const yaml11 = tags.some((tag) => typeof tag !== "string" && tag.tag === YAML_INT_TAG && tag.format === "TIME")
     const explicitFloat: ScalarTag = {
       tag: YAML_FLOAT_TAG,
       default: false,
       resolve(source, onError, options) {
-        const native = nativeFloats.find((tag) => tag.test?.test(source))
-        if (native) return wrapFloat(native.resolve(source, onError, options))
-        if (/^[-+]?\d[\d_]*$/.test(source)) return new HermesFloat(Number(source.replaceAll("_", "")))
+        const value = source.trim()
+        const native = nativeFloats.find((tag) => tag.test?.test(value))
+        if (native) return wrapFloat(native.resolve(value, onError, options))
+        if (/^[-+]?\d[\d_]*$/.test(value)) return new HermesFloat(Number(value.replaceAll("_", "")))
+        if (yaml11 && /^[-+]?\d[\d_]*(?::\d[\d_]*)+$/.test(value)) {
+          const parts = value.replace(/^[+-]|_/g, "").split(":")
+          const magnitude = parts.reduce((total, part) => total * 60 + Number(part), 0)
+          return new HermesFloat(value.startsWith("-") ? -magnitude : magnitude)
+        }
         onError("invalid explicit float")
         return source
       }
@@ -87,8 +94,12 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
         }
         // A leading zero is octal in YAML 1.1. Leave invalid octal values
         // such as 08 as strings instead of reinterpreting them as decimal.
-        if (typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_INT_TAG && tag.format === undefined) {
-          return { ...tag, test: /^[-+]?(?:0|[1-9][0-9_]*)$/ }
+        if (yaml11 && typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_INT_TAG) {
+          if (tag.format === undefined) return { ...tag, test: /^[-+]?(?:0|[1-9][0-9_]*)$/ }
+          if (tag.format === "OCT") {
+            return { ...tag, resolve: ((source, onError, options) => /^[-+]?0_+$/.test(source)
+              ? 0n : tag.resolve(source, onError, options)) satisfies ScalarTag["resolve"] }
+          }
         }
         return tag
       }),
