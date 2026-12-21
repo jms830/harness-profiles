@@ -87,6 +87,20 @@ describe("hprof render hermes", () => {
     expect(JSON.parse(first.stdout).runtime).toMatchObject({ source: "unrecognized", version: null })
   })
 
+  test("YAML dates in Hermes string lists retain their calendar spelling", () => {
+    const date = "2026-12-21"
+    const w = fresh({ granted: [date] })
+    const bundle = path.join(w.hermes, date)
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), `---\nname: "${date}"\ndescription: fixture\n---\n`)
+    w.manifest.sources.authored.root = w.hermes
+    fs.writeFileSync(w.file, JSON.stringify(w.manifest))
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${date}]\n  disabled: [${date}]\n  platform_disabled:\n    telegram: [${date}]\n`)
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: date, mountedNow: true, afterApply: "disabled", disabledOnPlatforms: ["telegram"] })
+    expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
+  })
+
   test("a packaged version stamp takes precedence over placeholder metadata", () => {
     const w = fresh()
     const install = path.join(w.root, "install")

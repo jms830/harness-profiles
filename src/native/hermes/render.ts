@@ -328,8 +328,17 @@ const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string)
     : { status: "unresolved", path: null }
 })
 
-const asList = (value: unknown): ReadonlyArray<unknown> => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value])
-const names = (value: unknown): Array<string> => asList(value).filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean)
+const configList = (value: unknown): ReadonlyArray<unknown> => {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) return [value]
+  return value.map((entry) => {
+    if (!(entry instanceof Date) || !Number.isFinite(entry.getTime())) return entry
+    // Hermes stringifies YAML calendar dates in string lists.
+    const iso = entry.toISOString()
+    return iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : entry
+  })
+}
+const names = (value: unknown): Array<string> => configList(value).filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean)
 
 /** Read-only inspection of an explicit Hermes profile directory. */
 export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
@@ -363,7 +372,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   const localReal = localResolution.path ?? localSkillsDir
 
   const externalDirs: Array<ExternalDirFact> = []
-  for (const entry of asList(skillsCfg.external_dirs)) {
+  for (const entry of configList(skillsCfg.external_dirs)) {
     if (typeof entry !== "string") {
       externalDirs.push({ raw: "<non-string>", resolved: null, kind: "not-a-string", names: [] })
       continue
