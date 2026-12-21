@@ -219,8 +219,8 @@ describe("hprof run: scoped OMP session IDs", () => {
     expect(next.scope).not.toBe(first.scope)
   })
 
-  test("known older and unknown OMP refuse named sessions before applying a view", () => {
-    for (const version of ["19.4.1", "unknown"]) {
+  test("older, prerelease and unknown OMP refuse named sessions before applying a view", () => {
+    for (const version of ["19.4.1", "19.4.2-rc.1", "unknown"]) {
       const w = setup(version)
       const attempted = w.runCli("--session-id", sessionId)
       expect(attempted.exitCode).not.toBe(0)

@@ -39,7 +39,6 @@ import { isPlatformError, type PlatformError } from "effect/PlatformError"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import type { Plan } from "../domain/plan.ts"
 import { digest } from "../domain/paths.ts"
-import { atLeast } from "../native/versions.ts"
 import type { ViewHost } from "../views/host.ts"
 import { withLease } from "../views/lock.ts"
 import { safeDirectory } from "../views/metadata.ts"
@@ -160,7 +159,7 @@ const ompSessionScope = Effect.fnUntraced(function*(plan: RunPlan, checked: Forw
   if (sessions.length > 1) return yield* launchError("LAUNCH_ARGS_INVALID", "omp option --session-id may be supplied only once")
   const context = plan.nativeContext
   const version = context && "harness" in context && context.harness === "omp" ? context.version.value : null
-  if (version === null || !atLeast(version, OMP_SESSION_MINIMUM)) {
+  if (version === null || !Bun.semver.satisfies(version, `>=${OMP_SESSION_MINIMUM}`)) {
     return yield* launchError("LAUNCH_FLAG_REFUSED", `omp --session-id requires OMP ${OMP_SESSION_MINIMUM} or later; selected version: ${version ?? "unknown"}`)
   }
   const fs = yield* FileSystem.FileSystem
