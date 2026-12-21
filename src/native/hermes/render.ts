@@ -54,23 +54,40 @@ class HermesFloat {
   constructor(readonly value: number) {}
 }
 
+const YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
+const wrapFloat = (parsed: unknown): unknown => {
+  const value = isScalar(parsed) ? parsed.value : parsed
+  return typeof value === "number" ? new HermesFloat(value) : parsed
+}
+
 const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
   version: "1.1", logLevel: "silent", merge: true, intAsBigInt: true,
   // JavaScript uses one numeric type for integers and floats. Hermes's list
   // conversion distinguishes them, so keep the type selected by the parser.
-  customTags: (tags) => tags.map((tag) => {
-    if (typeof tag === "string" || tag.collection !== undefined || tag.tag !== "tag:yaml.org,2002:float") return tag
-    const wrapped: ScalarTag = {
-      ...tag,
+  customTags: (tags) => {
+    const isFloat = (tag: (typeof tags)[number]): tag is ScalarTag =>
+      typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_FLOAT_TAG
+    const nativeFloats = tags.filter(isFloat)
+    const explicitFloat: ScalarTag = {
+      tag: YAML_FLOAT_TAG,
+      default: false,
       resolve(source, onError, options) {
-        const parsed = tag.resolve(source, onError, options)
-        const value = isScalar(parsed) ? parsed.value : parsed
-        return typeof value === "number" ? new HermesFloat(value) : parsed
+        const native = nativeFloats.find((tag) => tag.test?.test(source))
+        if (native) return wrapFloat(native.resolve(source, onError, options))
+        if (/^[-+]?\d[\d_]*$/.test(source)) return new HermesFloat(Number(source.replaceAll("_", "")))
+        onError("invalid explicit float")
+        return source
       }
     }
-    return wrapped
-  })
+    return [
+      ...tags.map((tag) => isFloat(tag)
+        ? { ...tag, resolve: ((source, onError, options) => wrapFloat(tag.resolve(source, onError, options))) satisfies ScalarTag["resolve"] }
+        : tag),
+      explicitFloat
+    ]
+  }
 }
+
 const EXCLUDED_DIRS = new Set([".git", ".github", ".hub", ".archive", ".curator_backups", ".locks", ".hermes-dist", ".venv", "venv", "node_modules", "site-packages", "__pycache__", ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache"])
 const SUPPORT_DIRS = new Set(["references", "templates", "assets", "scripts"])
 const WALK_LIMIT = 5000

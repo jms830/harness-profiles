@@ -126,6 +126,13 @@ describe("hprof render hermes", () => {
     const distinct = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(distinct.grants[0]).toMatchObject({ name: "123", mountedNow: false, afterApply: "listed" })
     expect(distinct.diff.externalDirs.remove).toEqual([{ raw: "123.0", kind: "single-skill", names: ["other"] }])
+
+    for (const tagged of ["!!float 123", "!!float 123.0"]) {
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${tagged}]\n  disabled: [${tagged}]\n`)
+      const taggedResult = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(taggedResult.grants[0]).toMatchObject({ name: "123", mountedNow: false, afterApply: "listed" })
+      expect(taggedResult.diff.externalDirs.remove).toEqual(distinct.diff.externalDirs.remove)
+    }
   })
 
   test("large integers retain their exact mount and disable names", () => {
