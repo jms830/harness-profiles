@@ -56,6 +56,13 @@ class HermesFloat {
 const YAML_NAN = new HermesFloat(NaN)
 class HermesTimestamp {
   constructor(readonly text: string) {}
+
+  get key(): string {
+    const zoned = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.(\d{6}))?([+-]\d{2}:\d{2})$/.exec(this.text)
+    if (!zoned) return this.text
+    const [, time, fraction, zone] = zoned
+    return `${Date.parse(time!.replace(" ", "T") + zone)}:${fraction ?? "000000"}`
+  }
 }
 
 const YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
@@ -148,6 +155,11 @@ const yamlKeyValue = (value: unknown): unknown => {
   if (value instanceof HermesFloat && !Number.isNaN(value.value)) return Number.isInteger(value.value) ? BigInt(value.value) : value.value
   return value
 }
+
+const sameYamlKey = (left: unknown, right: unknown): boolean =>
+  left instanceof HermesTimestamp && right instanceof HermesTimestamp
+    ? left.key === right.key
+    : yamlKeyValue(left) === yamlKeyValue(right)
 
 const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
   version: "1.1", logLevel: "silent", merge: true, uniqueKeys: false,
@@ -316,15 +328,27 @@ const yamlConstructorFailure = (document: ReturnType<typeof parseDocument>): "du
     if (duplicate) return "duplicate"
     const keys = new Set<unknown>()
     const timestamps = new Set<string>()
+    const tuples: unknown[][] = []
     for (const pair of [...merged, ...own]) {
-      const key = construct(pair.key)
+      const key = resolve(pair.key)
+      const items = isSeq(key) ? key.items.map(construct) : null
+      if (!items) construct(key)
       construct(pair.value)
       if (rejected) return "rejected"
       // ruamel allows key replacement in maps with a nonempty merge.
-      if (merged.length > 0 || !isScalar(key)) continue
+      if (merged.length > 0) continue
+      if (items) {
+        const values = items.map((item) => isScalar(item) ? item.value : undefined)
+        if (tuples.some((tuple) => tuple.length === values.length && tuple.every((item, index) => sameYamlKey(item, values[index])))) {
+          return "duplicate"
+        }
+        tuples.push(values)
+        continue
+      }
+      if (!isScalar(key)) continue
       if (key.value instanceof HermesTimestamp) {
-        if (timestamps.has(key.value.text)) return "duplicate"
-        timestamps.add(key.value.text)
+        if (timestamps.has(key.value.key)) return "duplicate"
+        timestamps.add(key.value.key)
       } else {
         const value = yamlKeyValue(key.value)
         if (keys.has(value)) return "duplicate"
@@ -348,10 +372,28 @@ const yamlLoaderFacts = (document: ReturnType<typeof parseDocument>) => {
   return { scalars, valid: failure === null, duplicateOnly: failure === "duplicate" }
 }
 
+const legacyScannerRejects = (document: ReturnType<typeof parseDocument>, text: string): boolean => {
+  let rejects = false
+  visit(document, {
+    Scalar(_, node, ancestors) {
+      if (node.type !== "PLAIN" || !node.range ||
+          !ancestors.some((parent) => (isMap(parent) || isSeq(parent)) && parent.flow)) return
+      const [, end] = node.range
+      // The pinned C scanner rejects a nonblank after a colon in flow plain scalars.
+      if (/:[^ \t\r\n\u0085\u2028\u2029]/u.test(node.source ?? "") ||
+          /^:[^ \t\r\n\u0085\u2028\u2029]/u.test(text.slice(end, end + 2))) {
+        rejects = true
+        return visit.BREAK
+      }
+    }
+  })
+  return rejects
+}
+
 const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown; configMayRecover: boolean } => {
   const pure = parseDocument(text, HERMES_YAML_OPTIONS)
   const pureFacts = yamlLoaderFacts(pure)
-  if (!compareLoaders || pure.directives?.yaml.version !== "1.2") {
+  if (!compareLoaders || pure.directives?.yaml.version !== "1.2" || legacyScannerRejects(pure, text)) {
     if (!pureFacts.valid) throw new Error("invalid Hermes YAML")
     return { value: pure.toJS(), configMayRecover: false }
   }
@@ -982,6 +1024,14 @@ export const renderHermes = (input: {
   }
   const desired = granted.map((s) => s.path).sort()
   const current = new Set(facts.externalDirs.flatMap((d) => (d.resolved !== null ? [d.resolved] : [])))
+  // An unresolved spelling adds no mount when each root was already encountered.
+  const earlierMounts = new Set<string>()
+  const relevantMounts = facts.externalDirs.filter((entry) => {
+    if (entry.resolved !== null) earlierMounts.add(entry.resolved)
+    const { possiblePaths, possibleMounts } = entry
+    return !possiblePaths?.length || possiblePaths.length !== possibleMounts?.length ||
+      possibleMounts.some((mount) => !earlierMounts.has(mount))
+  })
   const possibleCurrent = new Set(facts.externalDirs.flatMap((d) => d.possibleMounts ?? []))
   const createSkills = facts.createDir?.skills ?? []
   const disabled = new Set(facts.disabled)
@@ -1049,7 +1099,7 @@ export const renderHermes = (input: {
     }
   })
   const desiredSet = new Set(desired)
-  const remove = facts.externalDirs
+  const remove = relevantMounts
     .filter((d) => d.resolved === null || !desiredSet.has(d.resolved))
     .map(({ raw, kind, names, incomplete, possiblePaths }) => ({
       raw, kind, names, ...(incomplete ? { incomplete: true } : {}), ...(possiblePaths ? { possiblePaths } : {})
@@ -1057,7 +1107,7 @@ export const renderHermes = (input: {
   const keep = desired.filter((p) => current.has(p))
   const add = desired.filter((p) => !current.has(p))
   const proposedMounts = granted.filter((skill) => !current.has(skill.path)).map((skill) => skill.exposure)
-  const negativeControls = [...facts.externalDirs, ...proposedMounts].flatMap((d) =>
+  const negativeControls = [...relevantMounts, ...proposedMounts].flatMap((d) =>
     d.kind === "store"
       ? [{ raw: d.raw, finding: `whole-store mount exposes ${d.incomplete ? "at least " : ""}${d.names.length} skill(s) including ungranted and future additions (A1 violation); replace with single-skill mounts${d.incomplete ? ". Its full exposure is unknown because the scan was incomplete" : ""}` }]
       : d.incomplete

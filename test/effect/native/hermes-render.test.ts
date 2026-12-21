@@ -230,7 +230,7 @@ describe("hprof render hermes", () => {
       ['!!float "1: 20"', "1: 20", "80.0"],
       ['!!float "1:20"', "1:20", "80.0"]
     ] as const) {
-      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${tag}, alpha]\n  disabled: [${tag}, alpha]\n`)
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs:\n    - ${tag}\n    - alpha\n  disabled:\n    - ${tag}\n    - alpha\n`)
       const args = ["render", w.file, "dev", "hermes", "--target", w.hermes]
       const r = json(hprof(...args, "--json"))
       expect(r.diff.changed).toBeNull()
@@ -267,7 +267,14 @@ describe("hprof render hermes", () => {
       expect(fallback.diff.changed).toBe(false)
       expect(fallback.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
     }
-    for (const mapping of ["1: first\ntrue: second", ".nan: first\n.NaN: second", "2026-12-21: first\n2026-12-21: second"]) {
+    for (const mapping of [
+      "1: first\ntrue: second",
+      ".nan: first\n.NaN: second",
+      "2026-12-21: first\n2026-12-21: second",
+      "2026-12-21T09:00:00.123456+01:00: first\n2026-12-21T08:00:00.123456Z: second",
+      "? [a, b]\n: first\n? [a, b]\n: second",
+      "? [a, 1]\n: first\n? [a, true]\n: second"
+    ]) {
       fs.writeFileSync(config, `%YAML 1.2\n---\n${mapping}\n${mount}`)
       expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
     }
@@ -301,6 +308,36 @@ describe("hprof render hermes", () => {
     const merged = json(hprof(...args))
     expect(merged.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
     expect(merged.diff.changed).toBe(false)
+  })
+
+  test("pure-loader scanner fallback and redundant mounts produce a definite diff", () => {
+    const w = fresh({ granted: ["8", "10"] })
+    w.manifest.sources.authored.root = w.hermes
+    fs.writeFileSync(w.file, JSON.stringify(w.manifest))
+    for (const [folder, name] of [["alpha", "8"], ["beta", "10"]] as const) {
+      const bundle = path.join(w.hermes, name)
+      fs.renameSync(path.join(w.skills, folder), bundle)
+      fs.writeFileSync(path.join(bundle, "SKILL.md"), `---\nname: "${name}"\ndescription: fixture\n---\n`)
+    }
+    const config = path.join(w.hermes, "config.yaml")
+    const args = ["render", w.file, "dev", "hermes", "--target", w.hermes, "--json"]
+    fs.writeFileSync(config, "%YAML 1.2\n---\nprobe: [{url: http://example.test}]\nskills:\n  external_dirs: [010]\n")
+    const fallback = json(hprof(...args))
+    expect(fallback.grants).toMatchObject([
+      { name: "10", mountedNow: true },
+      { name: "8", mountedNow: false }
+    ])
+    expect(fallback.diff.externalDirs.remove).toEqual([])
+    fs.writeFileSync(config, '%YAML 1.2\n---\nprobe: [{url: "http://example.test"}]\nskills:\n  external_dirs: [010]\n')
+    const quoted = json(hprof(...args))
+    expect(quoted.grants.every((grant: { mountedNow: boolean | null }) => grant.mountedNow === null)).toBe(true)
+
+    fs.writeFileSync(config, '%YAML 1.2\n---\nskills:\n  external_dirs: ["8", "10", 010]\n')
+    const redundant = json(hprof(...args))
+    expect(redundant.diff.changed).toBe(false)
+    expect(redundant.diff.externalDirs.remove).toEqual([])
+    expect(redundant.diff.externalDirs.add).toEqual([])
+    expect(redundant.negativeControls).toEqual([])
   })
 
   test("loader-dependent binary-like paths and booleans are unresolved in YAML 1.2", () => {
