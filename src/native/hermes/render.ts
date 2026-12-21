@@ -172,18 +172,17 @@ const expandHome = (value: string): string => {
     ? `${os.homedir()}${path.sep}${value.slice(2)}` : value
 }
 
-/** Anchor a root-relative Windows path to the profile's drive or UNC share. */
+/** Anchor config paths at the profile. Windows folds parent segments before junction lookup. */
 export const anchorHermesPath = (home: string, entry: string, paths = path): string | null => {
+  if (paths.sep !== "\\") return paths.isAbsolute(entry) ? entry : `${home}${paths.sep}${entry}`
   const { root } = paths.parse(entry)
-  if (paths.sep === "\\") {
-    const volume = paths.parse(home).root
-    if (root === "\\" || root === "/") return `${volume}${entry.slice(root.length)}`
-    if (/^[a-z]:$/i.test(root)) {
-      if (volume.slice(0, 2).toLowerCase() !== root.toLowerCase()) return null
-      return `${home}${paths.sep}${entry.slice(root.length)}`
-    }
+  const volume = paths.parse(home).root
+  if (root === "\\" || root === "/") return paths.normalize(`${volume}${entry.slice(root.length)}`)
+  if (/^[a-z]:$/i.test(root)) {
+    if (volume.slice(0, 2).toLowerCase() !== root.toLowerCase()) return null
+    return paths.normalize(`${home}${paths.sep}${entry.slice(root.length)}`)
   }
-  return paths.isAbsolute(entry) ? entry : `${home}${paths.sep}${entry}`
+  return paths.normalize(paths.isAbsolute(entry) ? entry : `${home}${paths.sep}${entry}`)
 }
 
 type HermesPathResolution =

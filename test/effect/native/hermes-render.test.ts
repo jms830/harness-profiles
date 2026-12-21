@@ -182,10 +182,11 @@ const withCreateDir = () => {
 }
 
 describe("hprof render hermes: skills.create_dir tier", () => {
-  test("Windows root-relative config paths use the profile's drive", () => {
+  test("Windows config paths anchor and normalize before junction lookup", () => {
     expect(anchorHermesPath("D:\\profiles\\test", "\\agent-skills", path.win32)).toBe("D:\\agent-skills")
     expect(anchorHermesPath("D:\\profiles\\test", "d:agent-skills", path.win32)).toBe("D:\\profiles\\test\\agent-skills")
     expect(anchorHermesPath("D:\\profiles\\test", "C:agent-skills", path.win32)).toBeNull()
+    expect(anchorHermesPath("C:\\profile", "redirect\\..\\shared", path.win32)).toBe("C:\\profile\\shared")
   })
 
   test("an excluded component in the create_dir root prevents discovery", () => {
