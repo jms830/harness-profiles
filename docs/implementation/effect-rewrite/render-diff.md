@@ -45,7 +45,7 @@ What the render produces:
   `shadowed-by-local`, `shadowed-by-create-dir`, `unresolved-create-dir`, `disabled` or
   `disabled-on-platform`.
 - **Diff:** add, remove and keep for each `external_dirs` entry, classified as single-skill,
-  store, missing, env-reference or local.
+  store, missing, unresolved, env-reference or local.
 - **Negative controls:** a whole-store mount is reported as an A1 violation, and `${VAR}` entries
   as unknown exposure.
 - **Not strict, with reasons:** local, bundled, hub and agent skills always load, and `disabled` is
@@ -131,8 +131,8 @@ has no binding fields (tested).
 
 - The Hermes semantics are bounded to v1.0.4 source. Other versions are reported as `unqualified`.
   A packaged install stamp takes precedence over package metadata. Point `--runtime` at the stamp's
-  directory when the package stores it separately. Channel builds keep their stamped version
-  annotation. A source checkout with only a `0.0.0` placeholder and no usable stamp reports an unknown
+  directory when the package stores it separately. Channel and commit builds keep their stamped
+  identities. Modified builds remain unqualified even when their stamp shows the release number. A source checkout with only a `0.0.0` placeholder and no usable stamp reports an unknown
   version.
 - MCP selections are not rendered for Hermes or Orca in this slice, and the targets' MCP config is
   not inspected.

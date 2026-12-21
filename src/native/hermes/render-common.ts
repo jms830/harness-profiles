@@ -45,6 +45,7 @@ export const currentHost = (): HostContext => ({ hostname: os.hostname(), platfo
 export interface RuntimeFacts {
   readonly path: string | null
   readonly version: string | null
+  readonly exactRelease?: boolean
   readonly source: "install-stamp" | "package-metadata" | "not-provided" | "unrecognized"
 }
 

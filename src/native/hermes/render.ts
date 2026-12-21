@@ -30,7 +30,7 @@
  * (hermes_cli/_startup_fast.py:231-287, hermes_cli/source_check.py:623-700). `.env`, persona and
  * memory files are never read.
  */
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Result } from "effect"
 import * as os from "node:os"
 import * as path from "node:path"
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml"
@@ -59,7 +59,7 @@ const hasExcludedComponent = (directory: string) => directory.split(pathSeparato
 // Facts (read-only inspection)
 // ---------------------------------------------------------------------------------------------
 
-export type ExternalDirKind = "single-skill" | "store" | "empty" | "missing" | "env-reference" | "local-skills-dir" | "not-a-string"
+export type ExternalDirKind = "single-skill" | "store" | "empty" | "missing" | "unresolved" | "env-reference" | "local-skills-dir" | "not-a-string"
 
 export interface ExternalDirFact {
   readonly raw: string
@@ -172,29 +172,59 @@ const expandHome = (value: string): string => {
 }
 
 /** Anchor a root-relative Windows path to the profile's drive or UNC share. */
-export const anchorHermesPath = (home: string, entry: string, paths = path): string => {
+export const anchorHermesPath = (home: string, entry: string, paths = path): string | null => {
   const { root } = paths.parse(entry)
-  if (paths.sep === "\\" && (root === "\\" || root === "/")) {
-    return `${paths.parse(home).root}${entry.slice(root.length)}`
+  if (paths.sep === "\\") {
+    const volume = paths.parse(home).root
+    if (root === "\\" || root === "/") return `${volume}${entry.slice(root.length)}`
+    if (/^[a-z]:$/i.test(root)) {
+      if (volume.slice(0, 2).toLowerCase() !== root.toLowerCase()) return null
+      return `${home}${paths.sep}${entry.slice(root.length)}`
+    }
   }
   return paths.isAbsolute(entry) ? entry : `${home}${paths.sep}${entry}`
 }
 
-/** Resolve symlinks before parent segments, as Hermes does with Path.resolve(). */
-const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string) {
+type HermesPathResolution =
+  | { readonly status: "resolved"; readonly path: string }
+  | { readonly status: "missing" | "unresolved"; readonly path: null }
+
+/** Resolve path components in native order, including targets of dangling symlinks. */
+const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string): Effect.fn.Return<HermesPathResolution, never, FileSystem.FileSystem> {
   const fs = yield* FileSystem.FileSystem
   const absolute = anchorHermesPath(home, expandHome(raw))
+  if (absolute === null) return { status: "unresolved", path: null }
   const { root } = path.parse(absolute)
   let directory = root
-  for (const part of absolute.slice(root.length).split(pathSeparators)) {
+  let pending = absolute.slice(root.length).split(pathSeparators)
+  let redirects = 0
+  while (pending.length > 0) {
+    const part = pending.shift()!
+    if (part === "" || part === ".") continue
     if (part === "..") {
-      const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory))
-      directory = path.dirname(resolved)
-    } else {
-      directory = path.join(directory, part)
+      directory = path.dirname(directory)
+      continue
     }
+    const candidate = path.join(directory, part)
+    const info = yield* Effect.result(fs.lstat(candidate))
+    if (Result.isFailure(info)) {
+      if (info.failure.reason._tag !== "NotFound") return { status: "unresolved", path: null }
+      directory = candidate
+      continue
+    }
+    if (info.success.type !== "SymbolicLink") {
+      directory = candidate
+      continue
+    }
+    const link = yield* fs.readLink(candidate).pipe(Effect.orElseSucceed(() => null))
+    const target = link === null ? null : anchorHermesPath(directory, link)
+    if (target === null || ++redirects > 40) return { status: "unresolved", path: null }
+    directory = path.parse(target).root
+    pending = [...target.slice(directory.length).split(pathSeparators), ...pending]
   }
-  return yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => null))
+  const final = yield* Effect.result(fs.realPath(directory))
+  if (Result.isSuccess(final)) return { status: "resolved", path: final.success }
+  return { status: final.failure.reason._tag === "NotFound" ? "missing" : "unresolved", path: null }
 })
 
 const asList = (value: unknown): ReadonlyArray<unknown> => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value])
@@ -244,9 +274,10 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       externalDirs.push({ raw, resolved: null, kind: "env-reference", names: [] })
       continue
     }
-    const resolved = yield* resolveHermesPath(home, raw)
+    const resolution = yield* resolveHermesPath(home, raw)
+    const resolved = resolution.path
     if (resolved === null || !(yield* isDir(fs, resolved))) {
-      externalDirs.push({ raw, resolved, kind: "missing", names: [] })
+      externalDirs.push({ raw, resolved, kind: resolution.status === "unresolved" ? "unresolved" : "missing", names: [] })
       continue
     }
     if (resolved === localReal) {
@@ -273,11 +304,12 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   if (createRaw) {
     if (hasPathVariable(createRaw)) createDir = { raw: createRaw, resolved: null, status: "unresolved", skills: [] }
     else {
-      const real = yield* resolveHermesPath(home, createRaw)
+      const resolution = yield* resolveHermesPath(home, createRaw)
+      const real = resolution.path
       if (real !== localReal) {
         createDir = real !== null && (yield* isDir(fs, real))
           ? { raw: createRaw, resolved: real, status: "scanned", skills: yield* walkSkills(real) }
-          : { raw: createRaw, resolved: null, status: "missing", skills: [] }
+          : { raw: createRaw, resolved: null, status: resolution.status === "unresolved" ? "unresolved" : "missing", skills: [] }
       }
     }
   }
@@ -301,6 +333,8 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
 })
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+const COMMIT_VERSION = /^git\.[a-f0-9]{7,40}$/i
+const DIRTY_VERSION = /^\d+\.\d+\.\d+\+\?$/
 const CHANNEL_SUFFIX = /^ \([a-z0-9._-]+ #\d+, [0-9a-f]{7,40}\)$/i
 const STAMP_UPDATE_MECHANISMS = new Set(["self", "app-installer", "electron-updater", "external", "microsoft-store"])
 
@@ -326,11 +360,13 @@ const installedVersion = Effect.fnUntraced(function*(dir: string) {
   if (typeof version !== "string" || version === "0.0.0") return null
   const knownChannel = typeof base === "string" && base !== "0.0.0" && VERSION.test(base)
     && version.startsWith(base) && CHANNEL_SUFFIX.test(version.slice(base.length))
-  if (!VERSION.test(version) && !knownChannel) return null
+  if (!VERSION.test(version) && !knownChannel && !COMMIT_VERSION.test(version) && !DIRTY_VERSION.test(version)) return null
   const distance = Number(stamp.distance ?? 0)
   if (!Number.isSafeInteger(distance) || distance < 0) return null
-  if (stamp.dirty && version === stamp.baseVersion) return null
-  return distance > 0 && version === stamp.baseVersion ? `${version}+${distance}` : version
+  return {
+    version: distance > 0 && version === stamp.baseVersion ? `${version}+${distance}` : version,
+    exactRelease: !stamp.dirty && distance === 0 && !knownChannel && version === base
+  }
 })
 
 /** Hermes version from the install stamp or package metadata, never by running Hermes or Git. */
@@ -355,7 +391,7 @@ export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undef
   }
   for (const dir of candidates) {
     const stamped = yield* installedVersion(dir)
-    if (stamped !== null) return { path: dir, version: stamped, source: "install-stamp" } satisfies RuntimeFacts
+    if (stamped !== null) return { path: dir, ...stamped, source: "install-stamp" } satisfies RuntimeFacts
     const text = yield* fs.readFileString(path.join(dir, "pyproject.toml")).pipe(Effect.orElseSucceed(() => ""))
     if (/^name = "hermes-agent"$/m.test(text)) {
       const metadata = /^version = "([^"]+)"$/m.exec(text)?.[1]
@@ -460,7 +496,7 @@ export const renderHermes = (input: {
       : afterApply === "shadowed-by-create-dir"
       ? `a different skill in skills.create_dir conflicts with this grant by claiming ${skill.name} (create_dir outranks external_dirs)`
       : afterApply === "unresolved-create-dir"
-      ? "skills.create_dir references an environment value; this renderer cannot predict whether it shadows the grant"
+      ? "skills.create_dir could not be resolved; this renderer cannot predict whether it shadows the grant"
       : afterApply === "disabled"
       ? `skills.disabled hides ${skill.name}`
       : undefined
@@ -485,11 +521,13 @@ export const renderHermes = (input: {
       ? [{ raw: d.raw, finding: `whole-store mount exposes ${d.names.length} skill(s) including ungranted and future additions (A1 violation); replace with single-skill mounts` }]
       : d.kind === "env-reference"
       ? [{ raw: d.raw, finding: "environment reference not evaluated; its exposure is unknown" }]
+      : d.kind === "unresolved"
+      ? [{ raw: d.raw, finding: "path could not be resolved; its exposure is unknown" }]
       : []
   )
   const shadows = grants.filter((g) => g.afterApply === "shadowed-by-local").map((g) => g.name)
   const createShadows = grants.filter((g) => g.afterApply === "shadowed-by-create-dir").map((g) => g.name)
-  const qualified = input.runtime.version === HERMES_QUALIFIED_VERSION
+  const qualified = input.runtime.version === HERMES_QUALIFIED_VERSION && input.runtime.exactRelease !== false
   return {
     harness: "hermes",
     mode: input.mode,

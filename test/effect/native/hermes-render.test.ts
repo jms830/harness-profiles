@@ -110,6 +110,10 @@ describe("hprof render hermes", () => {
     const wrapper = path.join(w.root, "hermes-wrapper")
     fs.writeFileSync(wrapper, `#!/bin/sh\nexport 'HERMES_INSTALL_ROOT'='${stampOnly}'\n`)
     expect(runtime(wrapper)).toMatchObject({ path: stampOnly, version: "1.0.4 (stable #1, 3158e07)", source: "install-stamp", qualified: false })
+    fs.writeFileSync(file, JSON.stringify({ ...stamp, source: "commit-build", baseVersion: "unknown", displayVersion: "git.3158e07" }))
+    expect(runtime()).toMatchObject({ version: "git.3158e07", source: "install-stamp", qualified: false })
+    fs.writeFileSync(file, JSON.stringify({ ...stamp, source: "nix", dirty: true }))
+    expect(runtime()).toMatchObject({ version: "1.0.4", source: "install-stamp", qualified: false })
   })
 
   test("actionable refusals: relative/missing/unrecognized target, wrong host, strict, invalid YAML, unrepresentable grants", () => {
@@ -175,6 +179,8 @@ const withCreateDir = () => {
 describe("hprof render hermes: skills.create_dir tier", () => {
   test("Windows root-relative config paths use the profile's drive", () => {
     expect(anchorHermesPath("D:\\profiles\\test", "\\agent-skills", path.win32)).toBe("D:\\agent-skills")
+    expect(anchorHermesPath("D:\\profiles\\test", "d:agent-skills", path.win32)).toBe("D:\\profiles\\test\\agent-skills")
+    expect(anchorHermesPath("D:\\profiles\\test", "C:agent-skills", path.win32)).toBeNull()
   })
 
   test("an excluded component in the create_dir root prevents discovery", () => {
@@ -265,6 +271,23 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
     expect(r.createDir).toMatchObject({ dir: outside, status: "scanned", count: 1 })
     expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).not.toContain("external-redirect/../skills/alpha")
+  })
+
+  test.skipIf(process.platform === "win32")("resolves a dangling symlink before its following parent segment", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    const outside = path.join(w.root, "outside")
+    fs.mkdirSync(outside)
+    fs.renameSync(scan, path.join(outside, "agent-skills"))
+    fs.symlinkSync(path.join(outside, "missing"), path.join(w.hermes, "dangling"), "dir")
+    const file = path.join(w.hermes, "config.yaml")
+    const config = parseYaml(fs.readFileSync(file, "utf8"))
+    config.skills.create_dir = "dangling/../agent-skills"
+    config.skills.external_dirs = ["dangling/../../skills/alpha"]
+    fs.writeFileSync(file, stringifyYaml(config))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", mountedNow: true, afterApply: "shadowed-by-create-dir" })
+    expect(r.createDir).toMatchObject({ dir: path.join(outside, "agent-skills"), status: "scanned", count: 1 })
   })
 
   test.skipIf(process.platform !== "win32")("expands a Windows home-relative create_dir without reading environment references", () => {
