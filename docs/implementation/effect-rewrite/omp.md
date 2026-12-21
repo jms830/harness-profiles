@@ -57,8 +57,10 @@ Forwarding allowlist: `--model`, `--thinking`, `--mode` (valued); `--print`/`-p`
 prompt text from being dispatched as a native subcommand. OMP 19.4.1, 19.4.8, 19.4.9 and 19.6.1 treat arguments
 containing a line feed as text before attempting file lookup. hprof appends a
 newline to single-line values and refuses prompt delivery on other versions.
-The launch does not open additional prompt files or expand imports. A forwarded
+OMP neither looks up a file nor expands imports for this profile prompt argument.
+Its ordinary discovery of other prompt sources still applies. A forwarded
 `--append-system-prompt` remains refused because OMP uses the last occurrence.
+The version probe must return a single OMP version record.
 
 OMP gives the argument precedence over the project's and user's
 `APPEND_SYSTEM.md`. The OMP base prompt still applies. hprof prints a notice

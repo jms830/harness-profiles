@@ -113,6 +113,11 @@ test("apply and run share an OMP generation and deliver only the validated liter
   expect(prerelease.exitCode).not.toBe(0)
   expect(prerelease.stderr.toString()).toContain("OMP_PROMPT_UNQUALIFIED")
   expect(prerelease.stderr.toString()).toContain("19.6.1-rc.1")
+  write(shim, 'console.log("wrapper 19.6.1\\nomp/20.0.0")')
+  const ambiguous = cli("run")
+  expect(ambiguous.exitCode).not.toBe(0)
+  expect(ambiguous.stderr.toString()).toContain("OMP_PROMPT_UNQUALIFIED")
+  expect(ambiguous.stderr.toString()).toContain("selected version: unknown")
 })
 
 describe.skipIf(!available)("hprof run: OMP 19.4.1 ordinary context with the native positive filter", () => {

@@ -72,11 +72,11 @@ export const EdgeEnvironment: Context.Reference<NativeEdgeEnv> = Context.Referen
  * Reads a native CLI's version for the tested-version report (Claude Code, Codex, OMP).
  * Default: run `<executable> [...prefixArgs] --version` with PATH/TMPDIR and a
  * throwaway HOME (removed afterwards), no shell, 15 s timeout; the first x.y.z in
- * stdout, or null. Callers gating behavior can request the complete version,
- * including any prerelease or build suffix. Tests can provide another reader.
+ * stdout, or null. The OMP probe requires a single version record, including
+ * any prerelease or build suffix. Tests can provide another reader.
  */
 export interface NativeVersionService {
-  readonly read: (executable: string, prefixArgs: ReadonlyArray<string>, format?: "complete") => Effect.Effect<string | null>
+  readonly read: (executable: string, prefixArgs: ReadonlyArray<string>, format?: "omp") => Effect.Effect<string | null>
 }
 /** Run with PATH/TMPDIR, a throwaway HOME and that HOME as cwd: reading a version never touches the user's native config or cwd. */
 const execFileText = (file: string, args: ReadonlyArray<string>) =>
@@ -98,10 +98,10 @@ const execFileText = (file: string, args: ReadonlyArray<string>) =>
 export const NativeVersion: Context.Reference<NativeVersionService> = Context.Reference<NativeVersionService>("hprof/NativeVersion", {
   defaultValue: () => ({
     read: (executable, prefixArgs, format) => {
-      const version = format === "complete"
-        ? /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?=$|[\s)])/
+      const version = format === "omp"
+        ? /^(?:omp\/)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/
         : /\b(\d+\.\d+\.\d+)\b/
-      return Effect.map(execFileText(executable, [...prefixArgs, "--version"]), (out) => out === null ? null : version.exec(out)?.[1] ?? null)
+      return Effect.map(execFileText(executable, [...prefixArgs, "--version"]), (out) => out === null ? null : version.exec(out.trim())?.[1] ?? null)
     }
   })
 })
@@ -352,7 +352,7 @@ export const composeOmp = Effect.fnUntraced(function*(input: {
   readonly prompt?: string
 }) {
   const versions = yield* NativeVersion
-  const version = yield* versions.read(input.target.executable, input.target.prefixArgs, "complete")
+  const version = yield* versions.read(input.target.executable, input.target.prefixArgs, "omp")
   const nativeContext = describeOmpContext({ grants: input.grants, mcpRequested: input.mcp.map((s) => s.name), version })
   const contribution = ompLaunchContribution(nativeContext, input.target, input.prompt)
   if (Result.isFailure(contribution)) {
