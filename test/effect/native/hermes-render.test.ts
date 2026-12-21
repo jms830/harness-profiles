@@ -99,6 +99,36 @@ describe("hprof render hermes", () => {
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants[0]).toMatchObject({ name: date, mountedNow: true, afterApply: "disabled", disabledOnPlatforms: ["telegram"] })
     expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
+
+    const timestamp = `${date}T00:00:00Z`
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${timestamp}]\n  disabled: [${timestamp}]\n`)
+    const distinct = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(distinct.grants[0]).toMatchObject({ name: date, mountedNow: false, afterApply: "listed" })
+    expect(distinct.diff.externalDirs.remove).toMatchObject([{ raw: `${date} 00:00:00+00:00`, kind: "missing" }])
+  })
+
+  test("numeric list entries match numeric skill names and mount paths", () => {
+    const w = fresh({ granted: ["123"] })
+    const bundle = path.join(w.hermes, "123")
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "123"\ndescription: fixture\n---\n')
+    w.manifest.sources.authored.root = w.hermes
+    fs.writeFileSync(w.file, JSON.stringify(w.manifest))
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "skills:\n  external_dirs: [123]\n  disabled: [123]\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "123", mountedNow: true, afterApply: "disabled" })
+    expect(r.diff.changed).toBe(false)
+  })
+
+  test.skipIf(process.platform === "win32")("Hermes scans the whole store named by an unquoted timestamp", () => {
+    const w = fresh()
+    const stamp = "2026-12-21 14:30:00"
+    const store = path.join(w.hermes, stamp)
+    fs.renameSync(w.store, store)
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${stamp}]\n`)
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.diff.externalDirs.remove).toContainEqual({ raw: stamp, kind: "store", names: ["s1", "s2"] })
+    expect(r.negativeControls[0].finding).toContain("A1 violation")
   })
 
   test("a packaged version stamp takes precedence over placeholder metadata", () => {
@@ -539,6 +569,34 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const partial = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(partial.diff.externalDirs.remove).toEqual([{ raw: external, kind: "store", names: ["gamma"], incomplete: true }])
     expect(partial.negativeControls[0].finding).toMatch(/at least 1.*A1 violation.*full exposure is unknown/)
+  })
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an inaccessible profile-local root leaves precedence unresolved", () => {
+    const w = fresh({ granted: ["alpha"] })
+    const restricted = path.join(w.root, "restricted")
+    const skills = path.join(restricted, "skills")
+    fs.mkdirSync(restricted)
+    fs.renameSync(path.join(w.hermes, "skills"), skills)
+    fs.symlinkSync(skills, path.join(w.hermes, "skills"), "dir")
+    fs.chmodSync(restricted, 0)
+    try {
+      const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "unresolved-local" })
+    } finally {
+      fs.chmodSync(restricted, 0o700)
+    }
+  })
+
+  test("a root skill does not hide known nested store exposure", () => {
+    const w = fresh({ granted: ["alpha"] })
+    const mount = path.join(w.skills, "alpha")
+    const nested = path.join(mount, "nested")
+    fs.mkdirSync(nested)
+    fs.writeFileSync(path.join(nested, "SKILL.md"), "---\nname: nested\ndescription: fixture\n---\n")
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), stringifyYaml({ skills: { external_dirs: [mount] } }))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.diff.changed).toBe(false)
+    expect(r.negativeControls[0].finding).toMatch(/whole-store mount exposes 2.*A1 violation/)
   })
 
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("inaccessible child directories report unknown external exposure", () => {

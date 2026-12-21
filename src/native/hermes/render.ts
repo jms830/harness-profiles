@@ -34,7 +34,7 @@
 import { Effect, FileSystem, Result } from "effect"
 import * as os from "node:os"
 import * as path from "node:path"
-import { parseDocument, stringify as stringifyYaml } from "yaml"
+import { parseDocument, stringify as stringifyYaml, visit } from "yaml"
 import { inside } from "../../domain/paths.ts"
 import {
   type GrantedSkill,
@@ -110,11 +110,22 @@ export interface HermesTargetFacts {
   readonly sensitiveFiles: ReadonlyArray<string>
 }
 
+class HermesTimestamp {
+  constructor(readonly source: string) {}
+}
+
 const parseHermesYaml = (text: string): unknown => {
   const document = parseDocument(text, HERMES_YAML_OPTIONS)
   if (document.errors.length > 0 || document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")) {
     throw new Error("invalid Hermes YAML")
   }
+  // The YAML parser maps dates and datetimes to the same JavaScript type.
+  // Keep the timestamp spelling so profile lists can use Python's conversion.
+  visit(document, {
+    Scalar(_, node) {
+      if (node.value instanceof Date && node.source !== undefined) node.value = new HermesTimestamp(node.source)
+    }
+  })
   return document.toJS()
 }
 
@@ -328,14 +339,32 @@ const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string)
     : { status: "unresolved", path: null }
 })
 
+const hermesTimestampText = (source: string): string => {
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt \t]+(\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d+))?(?:[ \t]*(Z|[+-]\d{1,2}(?::\d{2})?))?)?$/.exec(source)
+  if (match === null) return source
+  const [, year, month, day, hour, minute, second, fraction, zone] = match
+  const twoDigits = (component: string) => component.padStart(2, "0")
+  const date = `${year}-${twoDigits(month!)}-${twoDigits(day!)}`
+  if (hour === undefined) return date
+  const time = `${twoDigits(hour)}:${twoDigits(minute!)}:${twoDigits(second!)}`
+  const microseconds = fraction?.padEnd(6, "0").slice(0, 6)
+  const fractional = microseconds && microseconds !== "000000" ? `.${microseconds}` : ""
+  if (zone === undefined) return `${date} ${time}${fractional}`
+  if (zone === "Z") return `${date} ${time}${fractional}+00:00`
+  const [zoneHour, zoneMinute = "00"] = zone.slice(1).split(":")
+  const sign = Number(zoneHour) === 0 && Number(zoneMinute) === 0 ? "+" : zone[0]
+  return `${date} ${time}${fractional}${sign}${twoDigits(zoneHour!)}:${zoneMinute}`
+}
+
 const configList = (value: unknown): ReadonlyArray<unknown> => {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) return [value]
   return value.map((entry) => {
-    if (!(entry instanceof Date) || !Number.isFinite(entry.getTime())) return entry
-    // Hermes stringifies YAML calendar dates in string lists.
-    const iso = entry.toISOString()
-    return iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : entry
+    if (entry instanceof HermesTimestamp) return hermesTimestampText(entry.source)
+    if (typeof entry === "number" && Number.isFinite(entry)) return String(entry)
+    if (typeof entry === "boolean") return entry ? "True" : "False"
+    if (entry === null) return "None"
+    return entry
   })
 }
 const names = (value: unknown): Array<string> => configList(value).filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean)
@@ -394,7 +423,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       continue
     }
     const { skills, incomplete } = yield* walkSkills(resolved)
-    const single = skills.some((skill) => skill.path === resolved)
+    const single = skills.length === 1 && skills[0]?.path === resolved
     const kind = single ? "single-skill" : skills.length > 0 ? "store" : incomplete ? "unresolved" : "empty"
     externalDirs.push({ raw, resolved, kind, names: skills.map((s) => s.name), ...(incomplete ? { incomplete: true } : {}) })
   }
@@ -410,7 +439,9 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     .sort((a, b) => a.key.localeCompare(b.key))
   // Hermes applies exclusions to the logical profile skills path. The walker
   // still resolves each bundle for identity, cycle checks and file containment.
-  const localScan = (yield* isDir(fs, localSkillsDir)) ? yield* walkSkills(localSkillsDir) : EMPTY_SCAN
+  const localScan = localResolution.status === "unresolved"
+    ? { ...EMPTY_SCAN, incomplete: true }
+    : (yield* isDir(fs, localSkillsDir)) ? yield* walkSkills(localSkillsDir) : EMPTY_SCAN
   let createDir: CreateDirFact | null = null
   const createRaw = typeof skillsCfg.create_dir === "string" ? skillsCfg.create_dir.trim() : ""
   if (createRaw) {
