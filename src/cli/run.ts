@@ -16,6 +16,7 @@ import { LaunchContributor } from "../launch/contributor.ts"
 import { launchProfile, type NativeOutcome } from "../launch/lifetime.ts"
 import { ViewHost } from "../views/host.ts"
 import { CliExit, ExitCode, renderFailures, usageLine } from "./output.ts"
+import { warnSkipped } from "../reporting/skipped.ts"
 
 const USAGE = "run requires <manifest> <profile> <agent> <strict|degraded> -- [native argv...]"
 
@@ -68,6 +69,7 @@ export const runCommand = Command.make(
       const outcome = yield* Effect.gen(function*() {
         const replan = planFor(manifest, profile, agent, mode)
         const plan = yield* replan
+        yield* warnSkipped(plan.skipped)
         const contributor = yield* LaunchContributor
         const contribution = yield* contributor.contribute(plan, path.join(plan.viewRoot, plan.id))
         return yield* launchProfile(plan, replan, forwarded, contribution)

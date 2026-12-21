@@ -29,6 +29,7 @@ import { launchProfile, type NativeOutcome } from "../launch/lifetime.ts"
 import { ViewHost } from "../views/host.ts"
 import { files, lstat, safeDirectory } from "../views/metadata.ts"
 import { removeView, viewLocation } from "../views/transactions.ts"
+import { warnSkipped } from "../reporting/skipped.ts"
 
 export class TrialError extends Schema.TaggedError<TrialError>()("TrialError", {
   code: Schema.Literals(["TRIAL_NO_DRAFT_ROOT", "TRIAL_NAME_COLLISION", "TRIAL_MANIFEST_DRIFT"]),
@@ -153,6 +154,8 @@ export const trialProfile = (manifest: Manifest, profile: string, sourceId: stri
       Effect.gen(function*() {
         const session = yield* Effect.exit(restore(Effect.gen(function*() {
           const plan = yield* replan
+          // Report the skips of the plan actually launched (its inventory includes sibling drafts), once.
+          yield* warnSkipped(plan.skipped)
           const contribution = yield* (yield* LaunchContributor).contribute(plan, path.join(plan.viewRoot, plan.id))
           return yield* launchProfile(plan, replan, native, contribution)
         })))

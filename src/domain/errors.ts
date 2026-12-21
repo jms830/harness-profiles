@@ -13,7 +13,7 @@ export class ManifestError extends Schema.TaggedError<ManifestError>()("Manifest
   message: Schema.String
 }) {}
 
-export const SkillCode = Schema.Literals(["SKILL_NOT_DIRECTORY", "SKILL_ESCAPES_BUNDLE", "SKILL_FRONTMATTER", "SKILL_NAME", "SKILL_DESCRIPTION"])
+export const SkillCode = Schema.Literals(["SKILL_NOT_DIRECTORY", "SKILL_ESCAPES_BUNDLE", "SKILL_UNREADABLE", "SKILL_FRONTMATTER", "SKILL_NAME", "SKILL_DESCRIPTION"])
 export class SkillError extends Schema.TaggedError<SkillError>()("SkillError", {
   code: SkillCode,
   message: Schema.String

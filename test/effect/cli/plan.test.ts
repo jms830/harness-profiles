@@ -175,8 +175,9 @@ describe("plan command", () => {
 
   test("YAML frontmatter failures stop plan before any state is created", () => {
     const f = fixture()
+    f.data.bindings.alpha = { source: "authored", path: "alpha" }; f.save()
     f.write("authored/alpha/SKILL.md", "---\nname: alpha\ndescription: ok\nmetadata: {}\nmetadata: {}\n---\n")
-    expect(hprof(["plan", f.file, "dev"]).stderr).toBe("hprof: error[SKILL_FRONTMATTER]: malformed skill YAML frontmatter\n")
+    expect(hprof(["plan", f.file, "dev"]).stderr).toBe(`hprof: error[SKILL_FRONTMATTER]: malformed skill YAML frontmatter (${path.join(f.root, "authored/alpha/SKILL.md")})\n`)
     expect(fs.existsSync(f.data.stateRoot)).toBe(false)
   })
 

@@ -90,7 +90,7 @@ const rollout = (subject: Review, observed: ReadonlyArray<ObservedRow>, acks: Re
 }
 
 describe("T3 worksheet review bound to the actual preparation", () => {
-  test("A30: 18 x 2 canonical logical rows; current runtime is unqualified so the real review requests zero creates and writes nothing", () => {
+  test("A30: 18 x 2 canonical logical rows; without installed facades the real review requests zero creates and writes nothing", () => {
     const f = t3Fixture()
     const file = writeReview(f, { version: 1, observed: HISTORICAL, acknowledgments: [] })
     const p = json(cli(f, ["t3-pi-prepare", "--variant", "all", "--review", file, "--json"]))
@@ -113,14 +113,15 @@ describe("T3 worksheet review bound to the actual preparation", () => {
   })
 
   // Applying facades needs a qualified launcher host; elsewhere apply is refused (platform-unqualified).
-  test.skipIf(!NODE24 || !QUALIFIED_PLATFORMS.includes(process.platform))("A30: installed ordinary facades still request zero creates while the runtime host is unqualified", () => {
+  test.skipIf(!NODE24 || !QUALIFIED_PLATFORMS.includes(process.platform))("A30: installed ordinary facades on a qualified host request one native create per row", () => {
     const f = t3Fixture()
     const first = json(cli(f, ["t3-pi-prepare", "--variant", "pi", "--json"]))
     json(cli(f, ["t3-pi-prepare", "--variant", "pi", "--apply", "--expect", first.previewId, "--json"]))
     const file = writeReview(f, { version: 1, observed: [], acknowledgments: [] })
     const p = json(cli(f, ["t3-pi-prepare", "--variant", "pi", "--review", file, "--json"]))
     expect(p.counts.unchanged).toBe(18)
-    expect(p.review.counts).toEqual({ noOp: 0, adopt: 0, create: 0, unapplied: 18, conflict: 0 })
+    expect(p.counts.t3Creatable).toBe(18)
+    expect(p.review.counts).toEqual({ noOp: 0, adopt: 0, create: 18, unapplied: 0, conflict: 0 })
   })
 
   test("review is preview-only, strictly shaped and never echoes transcribed values", () => {

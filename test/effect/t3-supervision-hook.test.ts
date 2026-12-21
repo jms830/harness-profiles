@@ -13,7 +13,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { piSessionLibrarySource, PI_SESSION_LIBRARY_FILE } from "../../src/native/pi/session-host.ts"
 import { prepareT3Supervision, T3_HOOK_FILENAME, type T3Supervision } from "../../src/integrations/t3/supervision.ts"
-import { T3_PI_HOOK_886F8E20 } from "../../src/integrations/t3/supervision-hook-886f8e20.ts"
+import { REVIEWED_T3_HOOKS } from "../../src/integrations/t3/supervision.ts"
 
 const PI = path.join(os.homedir(), ".pi/agent/install/releases/1.4.0/node_modules/@earendil-works/pi-coding-agent")
 const NODE = Bun.which("node")
@@ -41,7 +41,7 @@ interface Setup {
 }
 
 /** Synthetic world: T3's materialized hook at HOME/.t3/caches, caller worktree, private invocation root. */
-const setup = (): Setup => {
+const setupWorld = (hookSource: string): Setup => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hprof-t3sup-hook-")))
   scratch.push(root)
   const dirs = Object.fromEntries(["home", "work", "outside", "markers", "base", "invocation/agent", "invocation/host"].map((d) => {
@@ -52,7 +52,7 @@ const setup = (): Setup => {
   fs.writeFileSync(path.join(root, "base", "models.json"), "{\"providers\":{}}\n")
   const t3Hook = path.join(dirs.home!, ".t3", "caches", T3_HOOK_FILENAME)
   fs.mkdirSync(path.dirname(t3Hook), { recursive: true })
-  fs.writeFileSync(t3Hook, T3_PI_HOOK_886F8E20)
+  fs.writeFileSync(t3Hook, hookSource)
   fs.writeFileSync(path.join(dirs.work!, "a.txt"), "hello\n")
   fs.writeFileSync(path.join(dirs.outside!, "secret.txt"), "outside\n")
   const host = path.join(root, "invocation", "host")
@@ -199,7 +199,9 @@ const fakeT3Mcp = () => {
   return { url: `http://127.0.0.1:${server.port}/mcp`, calls, bearers }
 }
 
-describe.skipIf(!available)("actual T3 hook on Pi 1.4.0", () => {
+// Every reviewed rendering must enforce the same supervision; run the whole suite per hook.
+for (const reviewed of REVIEWED_T3_HOOKS) describe.skipIf(!available)(`actual T3 hook ${reviewed.id} on Pi 1.4.0`, () => {
+  const setup = (): Setup => setupWorld(reviewed.source)
   test("approval-required without MCP: builtin read passes, bash/write/edit ask and a denied tool never runs", async () => {
     const s = setup()
     const prepared = prepare(s, { T3_PI_RUNTIME_MODE: "approval-required" })
