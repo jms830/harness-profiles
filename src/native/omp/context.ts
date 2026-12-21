@@ -47,7 +47,7 @@ export const OMP_PROMPT_NOTICE = "hprof: the OMP profile prompt replaces project
 // UTF-16 units. Backslashes are doubled before a literal or closing quote.
 const WINDOWS_COMMAND_LINE_MAX_UNITS = 32_767
 const windowsArgumentUnits = (arg: string): number => {
-  if (arg.length > 0 && !/[\s"]/.test(arg)) return arg.length
+  if (arg.length > 0 && !/[ \t"]/.test(arg)) return arg.length
   let units = arg.length + 2
   for (const [escaped] of arg.matchAll(/\\*(?:"|$)/g)) units += escaped.length
   return units

@@ -185,6 +185,14 @@ test("Windows rejects an oversized OMP command line before creating the view", a
   expect(Result.isFailure(windows) && windows.failure.code).toBe("LAUNCH_ARGUMENT_TOO_LARGE")
   expect(Result.isSuccess(nativeInvocation(p, path.join(p.viewRoot, p.id), [], "linux", contribution))).toBe(true)
 
+  // Bun does not quote an argv value solely because it contains a line feed.
+  const maxTextLength = 32_767 - "omp.exe launch --append-system-prompt \n".length - 1
+  for (const length of [maxTextLength - 1, maxTextLength, maxTextLength + 1]) {
+    const base = { ...contribution.replaceBaseArgs, args: ["launch", "--append-system-prompt", `${"x".repeat(length)}\n`] }
+    const result = nativeInvocation(p, p.viewRoot, [], "win32", { ...contribution, replaceBaseArgs: base })
+    expect(Result.isSuccess(result)).toBe(length <= maxTextLength)
+  }
+
   const regular = { ...contribution, replaceBaseArgs: { executable: "omp.exe", prefixArgs: [], args: ["--append-system-prompt", "x".repeat(32_690)] } }
   expect(Result.isSuccess(nativeInvocation(p, p.viewRoot, ["short word"], "win32", regular))).toBe(true)
   const quoted = ` ${"\\\"".repeat(16)}`
