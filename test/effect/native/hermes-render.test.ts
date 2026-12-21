@@ -212,6 +212,28 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.notes.join("\n")).toMatch(/skills\.create_dir exists in Hermes 1\.0\.4/)
   })
 
+  test("merged skill frontmatter contributes its declared name", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    const renamed = path.join(scan, "renamed")
+    fs.renameSync(path.join(scan, "alpha"), renamed)
+    fs.writeFileSync(path.join(renamed, "SKILL.md"), "---\ndefaults: &defaults\n  name: alpha\n<<: *defaults\ndescription: merged fixture\n---\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
+  test.skipIf(process.platform === "win32")("local precedence follows the logical skills link", () => {
+    const w = fresh({ granted: ["alpha"] })
+    const local = path.join(w.hermes, "skills")
+    const linked = path.join(w.root, "venv", "profile-skills")
+    fs.mkdirSync(path.dirname(linked))
+    fs.renameSync(local, linked)
+    fs.cpSync(path.join(w.skills, "alpha"), path.join(linked, "alpha"), { recursive: true })
+    fs.symlinkSync(linked, local, "dir")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-local" })
+  })
+
   test("a folder alias in create_dir shadows the external grant", () => {
     const w = withCreateDir()
     const skill = path.join(w.hermes, "agent-skills", "alpha", "SKILL.md")

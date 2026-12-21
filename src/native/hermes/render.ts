@@ -109,7 +109,7 @@ const nativeName = (body: string, folder: string): string => {
   const end = text.indexOf("\n---", 3)
   if (end < 0) return folder
   try {
-    const front = parseYaml(text.slice(4, end), { logLevel: "silent" })
+    const front = parseYaml(text.slice(4, end), { logLevel: "silent", merge: true })
     return front && typeof front === "object" && typeof (front as Record<string, unknown>).name === "string"
       ? String((front as Record<string, unknown>).name)
       : folder
@@ -302,7 +302,9 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     .filter(([key]) => !["external_dirs", "disabled", "platform_disabled", "create_dir"].includes(key))
     .map(([key, value]) => ({ key: safeKey(key), value: typeof value === "boolean" || typeof value === "number" ? value : "<omitted>" as const }))
     .sort((a, b) => a.key.localeCompare(b.key))
-  const localSkills = (yield* isDir(fs, localReal)) ? yield* walkSkills(localReal) : []
+  // Hermes applies exclusions to the logical profile skills path. The walker
+  // still resolves each bundle for identity, cycle checks and file containment.
+  const localSkills = (yield* isDir(fs, localSkillsDir)) ? yield* walkSkills(localSkillsDir) : []
   let createDir: CreateDirFact | null = null
   const createRaw = typeof skillsCfg.create_dir === "string" ? skillsCfg.create_dir.trim() : ""
   if (createRaw) {
