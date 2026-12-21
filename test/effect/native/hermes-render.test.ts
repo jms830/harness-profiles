@@ -128,6 +128,20 @@ describe("hprof render hermes", () => {
     expect(distinct.diff.externalDirs.remove).toEqual([{ raw: "123.0", kind: "single-skill", names: ["other"] }])
   })
 
+  test("large integers retain their exact mount and disable names", () => {
+    const name = "9007199254740993"
+    const w = fresh({ granted: [name] })
+    const bundle = path.join(w.hermes, name)
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), `---\nname: "${name}"\ndescription: fixture\n---\n`)
+    w.manifest.sources.authored.root = w.hermes
+    fs.writeFileSync(w.file, JSON.stringify(w.manifest))
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), `skills:\n  external_dirs: [${name}]\n  disabled: [${name}]\n`)
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name, mountedNow: true, afterApply: "disabled" })
+    expect(r.diff.changed).toBe(false)
+  })
+
   test.skipIf(process.platform === "win32")("Hermes scans the whole store named by an unquoted timestamp", () => {
     const w = fresh()
     const stamp = "2026-12-21 14:30:00"
@@ -595,16 +609,22 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     }
   })
 
-  test("a root skill does not hide known nested store exposure", () => {
+  test("a root skill does not hide nested exposure in proposed or configured mounts", () => {
     const w = fresh({ granted: ["alpha"] })
     const mount = path.join(w.skills, "alpha")
     const nested = path.join(mount, "nested")
     fs.mkdirSync(nested)
     fs.writeFileSync(path.join(nested, "SKILL.md"), "---\nname: nested\ndescription: fixture\n---\n")
-    fs.writeFileSync(path.join(w.hermes, "config.yaml"), stringifyYaml({ skills: { external_dirs: [mount] } }))
-    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.changed).toBe(false)
-    expect(r.negativeControls[0].finding).toMatch(/whole-store mount exposes 2.*A1 violation/)
+    const config = path.join(w.hermes, "config.yaml")
+    const render = () => json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    fs.writeFileSync(config, stringifyYaml({ skills: { external_dirs: [] } }))
+    const proposed = render()
+    expect(proposed.diff.externalDirs.add).toEqual([mount])
+    expect(proposed.negativeControls).toMatchObject([{ raw: mount, finding: expect.stringMatching(/whole-store mount exposes 2.*A1 violation/) }])
+    fs.writeFileSync(config, stringifyYaml({ skills: { external_dirs: [mount] } }))
+    const existing = render()
+    expect(existing.diff.changed).toBe(false)
+    expect(existing.negativeControls).toEqual(proposed.negativeControls)
   })
 
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("inaccessible child directories report unknown external exposure", () => {

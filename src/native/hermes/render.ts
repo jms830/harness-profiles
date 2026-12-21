@@ -224,20 +224,7 @@ const readCatalogName = Effect.fnUntraced(function*(fs: FileSystem.FileSystem, t
   return typeof name === "string" ? Array.from(name).slice(0, CATALOG_NAME_LIMIT).join("") : name
 })
 
-/** An external mount must also be representable in Hermes's own catalog. */
-export const inspectHermesGrants = Effect.fnUntraced(function*(grants: ReadonlyArray<GrantedSkill>) {
-  const fs = yield* FileSystem.FileSystem
-  return yield* Effect.forEach(grants, (skill) => Effect.gen(function*() {
-    const marker = yield* inspectSkillMarker(fs, skill.path)
-    const name = yield* readCatalogName(fs, marker.target, path.basename(skill.path)).pipe(Effect.orElseSucceed(() => null))
-    if (typeof name !== "string") {
-      return yield* renderError("RENDER_UNREPRESENTABLE", `skill ${skill.id}: Hermes cannot read a catalog name from the canonical bundle`)
-    }
-    return { ...skill, name }
-  }))
-})
-
-const EMPTY_SCAN = { skills: [] as ReadonlyArray<DiscoveredSkill>, incomplete: false }
+const EMPTY_SCAN = { skills: [] as ReadonlyArray<DiscoveredSkill>, incomplete: false, rootName: null as CatalogName }
 
 /** Skills under a directory with Hermes' walk exclusions (symlinks followed, bounded, cycle-safe). */
 const walkSkills = Effect.fnUntraced(function*(root: string) {
@@ -247,6 +234,7 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
   const stack = [{ dir: root, ancestors: [] as ReadonlyArray<string> }]
   let visited = 0
   let incomplete = false
+  let rootName: CatalogName = null
   while (stack.length > 0 && visited < WALK_LIMIT) {
     const { dir, ancestors } = stack.pop()!
     const resolved = yield* Effect.result(fs.realPath(dir))
@@ -272,6 +260,7 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
     const read = yield* Effect.result(readCatalogName(fs, marker?.target ?? null, folder))
     if (Result.isFailure(read)) incomplete = true
     const declaredName = Result.isSuccess(read) ? read.success : null
+    if (dir === root) rootName = declaredName
     if (declaredName !== null) {
       const name = declaredName === FOLDER_ALIASES_ONLY ? folder : declaredName
       const relative = path.relative(root, dir).split(path.sep).join("/") || "."
@@ -288,8 +277,31 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
       if (Result.isFailure(info) && info.failure.reason._tag !== "NotFound") incomplete = true
     }
   }
-  return { skills: [...found.values()].sort((a, b) => a.path.localeCompare(b.path)), incomplete: incomplete || stack.length > 0 }
+  return { skills: [...found.values()].sort((a, b) => a.path.localeCompare(b.path)), incomplete: incomplete || stack.length > 0, rootName }
 })
+
+const scanMount = Effect.fnUntraced(function*(raw: string, resolved: string) {
+  const { skills, incomplete, rootName } = yield* walkSkills(resolved)
+  const single = skills.length === 1 && skills[0]?.path === resolved
+  const kind = single ? "single-skill" : skills.length > 0 ? "store" : incomplete ? "unresolved" : "empty"
+  const exposure: ExternalDirFact = { raw, resolved, kind, names: skills.map((s) => s.name), ...(incomplete ? { incomplete: true } : {}) }
+  return { rootName, exposure }
+})
+
+interface HermesGrant extends GrantedSkill {
+  readonly exposure: ExternalDirFact
+}
+
+/** Check what each proposed mount would add to Hermes's own catalog. */
+export const inspectHermesGrants = (grants: ReadonlyArray<GrantedSkill>) =>
+  Effect.forEach(grants, (skill) => Effect.gen(function*() {
+    const { rootName, exposure } = yield* scanMount(skill.path, skill.path)
+    if (typeof rootName !== "string") {
+      return yield* renderError("RENDER_UNREPRESENTABLE", `skill ${skill.id}: Hermes cannot read a catalog name from the canonical bundle`)
+    }
+    return { ...skill, name: rootName, exposure } satisfies HermesGrant
+  }))
+
 
 const windows = process.platform === "win32"
 const hasPathVariable = (value: string): boolean => value.includes("$") || (windows && /%[^%]+%/.test(value))
@@ -454,10 +466,8 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       externalDirs.push({ raw, resolved, kind: "local-skills-dir", names: [] })
       continue
     }
-    const { skills, incomplete } = yield* walkSkills(resolved)
-    const single = skills.length === 1 && skills[0]?.path === resolved
-    const kind = single ? "single-skill" : skills.length > 0 ? "store" : incomplete ? "unresolved" : "empty"
-    externalDirs.push({ raw, resolved, kind, names: skills.map((s) => s.name), ...(incomplete ? { incomplete: true } : {}) })
+    const { exposure } = yield* scanMount(raw, resolved)
+    externalDirs.push(exposure)
   }
 
   const platformDisabled: Record<string, ReadonlyArray<string>> = {}
@@ -485,9 +495,12 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       const resolution = yield* resolveHermesPath(home, createRaw)
       const real = resolution.path
       if (real === null || path.relative(localReal, real) !== "") {
-        createDir = real !== null && (yield* isDir(fs, real))
-          ? { raw: createRaw, resolved: real, status: "scanned", ...(yield* walkSkills(real)) }
-          : { raw: createRaw, resolved: null, status: resolution.status === "unresolved" ? "unresolved" : "missing", skills: [] }
+        if (real !== null && (yield* isDir(fs, real))) {
+          const { skills, incomplete } = yield* walkSkills(real)
+          createDir = { raw: createRaw, resolved: real, status: "scanned", skills, incomplete }
+        } else {
+          createDir = { raw: createRaw, resolved: null, status: resolution.status === "unresolved" ? "unresolved" : "missing", skills: [] }
+        }
       }
     }
   }
@@ -633,7 +646,7 @@ const yamlFragment = (dirs: ReadonlyArray<string>) => stringifyYaml({ skills: { 
 
 /** Pure: desired fragment, semantic diff and diagnostics. Refuses grants Hermes cannot mount as given. */
 export const renderHermes = (input: {
-  readonly granted: ReadonlyArray<GrantedSkill>
+  readonly granted: ReadonlyArray<HermesGrant>
   readonly facts: HermesTargetFacts
   readonly runtime: RuntimeFacts
   readonly host: HostContext
@@ -712,7 +725,8 @@ export const renderHermes = (input: {
     .map(({ raw, kind, names, incomplete }) => ({ raw, kind, names, ...(incomplete ? { incomplete: true } : {}) }))
   const keep = desired.filter((p) => current.has(p))
   const add = desired.filter((p) => !current.has(p))
-  const negativeControls = facts.externalDirs.flatMap((d) =>
+  const proposedMounts = granted.filter((skill) => !current.has(skill.path)).map((skill) => skill.exposure)
+  const negativeControls = [...facts.externalDirs, ...proposedMounts].flatMap((d) =>
     d.kind === "store"
       ? [{ raw: d.raw, finding: `whole-store mount exposes ${d.incomplete ? "at least " : ""}${d.names.length} skill(s) including ungranted and future additions (A1 violation); replace with single-skill mounts${d.incomplete ? ". Its full exposure is unknown because the scan was incomplete" : ""}` }]
       : d.incomplete
