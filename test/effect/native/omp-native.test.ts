@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { ompSessionDirectory } from "../../../src/launch/lifetime.ts"
 
 const main = path.resolve(import.meta.dir, "../../../src/main.ts")
 const OMP = process.env.HPROF_OMP_BIN ?? "/tmp/hprof-omp/npm/node_modules/.bin/omp"
@@ -188,7 +189,15 @@ describe("hprof run: scoped OMP session IDs", () => {
         const id = take("--session-id")
         const record = scope && id ? join(scope, id + ".json") : null
         const resumed = record !== null && existsSync(record)
-        if (record !== null && !resumed) writeFileSync(record, process.cwd())
+        const ephemeral = options.includes("--no-session")
+        const outsideScope = id !== null && ["ordinary", "live"].some(
+          (kind) => existsSync(join(process.env.HOME, kind + "-" + id))
+        )
+        if (ephemeral && resumed || !resumed && outsideScope) {
+          console.error("Session id is already in use")
+          process.exit(1)
+        }
+        if (record !== null && !resumed && !ephemeral) writeFileSync(record, process.cwd())
         console.log(JSON.stringify({ route: args[0], forwarded: args.at(-1), cwd: process.cwd(), explicitCwd: take("--cwd"), scope, id, resumed }))
       }
     `)
@@ -206,6 +215,35 @@ describe("hprof run: scoped OMP session IDs", () => {
     }
     return { ...w, manifest, runCli, runJson }
   }
+
+  test("case-sensitive Windows projects get distinct session directories", () => {
+    const privateRoot = "C:\\hprof\\native"
+    expect(ompSessionDirectory(privateRoot, "C:\\Projects\\Alpha")).not.toBe(
+      ompSessionDirectory(privateRoot, "C:\\Projects\\alpha")
+    )
+  })
+
+  test("an unused ID can run ephemerally, and an existing ID is refused", () => {
+    const w = setup("19.4.2")
+    const freshSession = w.runJson("--session-id", sessionId, "--no-session")
+    expect(freshSession).toMatchObject({ id: sessionId, resumed: false })
+    expect(fs.existsSync(path.join(freshSession.scope, `${sessionId}.json`))).toBe(false)
+    expect(w.runJson("--session-id", sessionId)).toMatchObject({ resumed: false })
+    const existing = w.runCli("--session-id", sessionId, "--no-session")
+    expect(existing.exitCode).not.toBe(0)
+    expect(existing.stderr.toString()).toContain("already in use")
+  })
+
+  test("ordinary and live native ID collisions fail without opening an out-of-scope session", () => {
+    for (const kind of ["ordinary", "live"]) {
+      const w = setup("19.4.2")
+      fs.writeFileSync(path.join(w.home, `${kind}-${sessionId}`), "")
+      const collision = w.runCli("--session-id", sessionId)
+      expect(collision.exitCode).toBe(1)
+      expect(collision.stderr.toString()).toContain("already in use")
+      expect(collision.stdout.toString()).toBe("")
+    }
+  })
 
   test("same-directory sessions reopen after remove, and a different directory starts fresh", () => {
     const w = setup("19.4.2")

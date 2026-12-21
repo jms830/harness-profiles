@@ -151,6 +151,10 @@ export type RunPlan = ViewPlan & LaunchPlan & { readonly nativeContext?: Plan["n
 
 const OMP_SESSION_MINIMUM = "19.4.2"
 
+/** Canonical paths preserve the identity of case-sensitive Windows directories. */
+export const ompSessionDirectory = (privateRoot: string, canonicalCwd: string): string =>
+  path.join(privateRoot, "omp-sessions", digest(canonicalCwd))
+
 /** Keep OMP's native lookup local to the exact working directory qualified by hprof. */
 const ompSessionScope = Effect.fnUntraced(function*(plan: RunPlan, checked: ForwardedCheck) {
   if (plan.agent !== "omp") return null
@@ -164,8 +168,7 @@ const ompSessionScope = Effect.fnUntraced(function*(plan: RunPlan, checked: Forw
   }
   const fs = yield* FileSystem.FileSystem
   const cwd = yield* fs.realPath(plan.cwd).pipe(Effect.mapError(() => launchError("LAUNCH_NOT_READY", "cannot resolve the OMP session working directory")))
-  const key = digest(process.platform === "win32" ? cwd.toLowerCase() : cwd)
-  return { cwd, directory: path.join(plan.privateRoot, "omp-sessions", key) }
+  return { cwd, directory: ompSessionDirectory(plan.privateRoot, cwd) }
 })
 
 const contributionReadiness = (contribution: LaunchContribution): LaunchError | undefined => {

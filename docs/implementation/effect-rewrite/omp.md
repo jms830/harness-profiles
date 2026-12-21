@@ -80,8 +80,11 @@ Named sessions live under the profile's private native root in
 `omp-sessions/<working-directory digest>`. The path persists across generations
 and `hprof remove`. This does not import existing ordinary OMP sessions. For new
 and reopened named sessions, hprof applies the current profile's grant filter and
-prompt. `--no-session` keeps a run ephemeral. Forwarded `--cwd`, `--session-dir`,
-`--resume`, and `--continue` are refused.
+prompt. `--no-session` keeps a run ephemeral when the ID is unused. OMP refuses
+an existing ID in this mode. When starting a named session, OMP also refuses
+an ID that already exists in its ordinary session storage or is reserved by a
+live session. Forwarded `--cwd`, `--session-dir`, `--resume`, and `--continue`
+are refused.
 
 ## Tests at this commit
 
