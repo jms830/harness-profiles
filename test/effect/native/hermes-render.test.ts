@@ -135,6 +135,19 @@ describe("hprof render hermes", () => {
     }
   })
 
+  test("invalid octal spellings remain literal mount paths and skill names", () => {
+    const w = fresh({ granted: ["08"] })
+    const bundle = path.join(w.hermes, "08")
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "08"\ndescription: fixture\n---\n')
+    w.manifest.sources.authored.root = w.hermes
+    fs.writeFileSync(w.file, JSON.stringify(w.manifest))
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "skills:\n  external_dirs: [08]\n  disabled: [08]\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "08", mountedNow: true, afterApply: "disabled" })
+    expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
+  })
+
   test("large integers retain their exact mount and disable names", () => {
     const name = "9007199254740993"
     const w = fresh({ granted: [name] })

@@ -55,6 +55,7 @@ class HermesFloat {
 }
 
 const YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
+const YAML_INT_TAG = "tag:yaml.org,2002:int"
 const wrapFloat = (parsed: unknown): unknown => {
   const value = isScalar(parsed) ? parsed.value : parsed
   return typeof value === "number" ? new HermesFloat(value) : parsed
@@ -65,7 +66,7 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
   // JavaScript uses one numeric type for integers and floats. Hermes's list
   // conversion distinguishes them, so keep the type selected by the parser.
   customTags: (tags) => {
-    const isFloat = (tag: (typeof tags)[number]): tag is ScalarTag =>
+    const isFloat = (tag: (typeof tags)[number]): tag is ScalarTag & { tag: typeof YAML_FLOAT_TAG } =>
       typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_FLOAT_TAG
     const nativeFloats = tags.filter(isFloat)
     const explicitFloat: ScalarTag = {
@@ -80,9 +81,17 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
       }
     }
     return [
-      ...tags.map((tag) => isFloat(tag)
-        ? { ...tag, resolve: ((source, onError, options) => wrapFloat(tag.resolve(source, onError, options))) satisfies ScalarTag["resolve"] }
-        : tag),
+      ...tags.map((tag) => {
+        if (isFloat(tag)) {
+          return { ...tag, resolve: ((source, onError, options) => wrapFloat(tag.resolve(source, onError, options))) satisfies ScalarTag["resolve"] }
+        }
+        // A leading zero is octal in YAML 1.1. Leave invalid octal values
+        // such as 08 as strings instead of reinterpreting them as decimal.
+        if (typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_INT_TAG && tag.format === undefined) {
+          return { ...tag, test: /^[-+]?(?:0|[1-9][0-9_]*)$/ }
+        }
+        return tag
+      }),
       explicitFloat
     ]
   }
