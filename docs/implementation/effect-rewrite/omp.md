@@ -41,7 +41,7 @@
 **Plan.** `nativeContext` (`harness: "omp"`) carries:
 - `grants`: frontmatter names;
 - `filter`: `--skills=<names>`, or `--no-skills` when nothing is granted, because an empty `--skills=` means no filter;
-- the overlay description, the qualification step, the version gate (`omp --version` with a throwaway HOME; untested or unknown is refused), `selection: "degraded"` and limitations.
+- the overlay description, the qualification step, the version report (`omp --version` with a throwaway HOME; ordinary launches can use untested or unknown versions), `selection: "degraded"` and limitations.
 
 Requested MCP selection is refused (`OMP_MCP_UNSUPPORTED`). Duplicate granted names are refused (`OMP_GRANT_NAME_DUPLICATE`). Capability: v2 gets `ompV2Capability` (`degraded`, launch); v1 keeps the v0.1 descriptor-only label (plan parity).
 
@@ -53,7 +53,8 @@ Requested MCP selection is refused (`OMP_MCP_UNSUPPORTED`). Duplicate granted na
 Forwarding allowlist: `--model`, `--thinking`, `--mode` (valued); `--print`/`-p`, `--no-session`, `--offline`, `--no-ui`, `--help`/`-h`, `--version`/`-v`. Everything else is refused, including `--skills`, `--no-skills`, `--profile`, `--alias`, `--config`, `-e`, `--resume`, `--append-system-prompt`, `--system-prompt` and all OMP subcommands.
 
 **Profile prompt.** hprof passes `prompt.omp` or the shared `prompt` as one literal
-`--append-system-prompt`. OMP 19.4.1, 19.4.8, 19.4.9 and 19.6.1 treat arguments
+`--append-system-prompt` on the explicit `omp launch` route. This keeps forwarded
+prompt text from being dispatched as a native subcommand. OMP 19.4.1, 19.4.8, 19.4.9 and 19.6.1 treat arguments
 containing a line feed as text before attempting file lookup. hprof appends a
 newline to single-line values and refuses prompt delivery on other versions.
 The launch does not open additional prompt files or expand imports. A forwarded

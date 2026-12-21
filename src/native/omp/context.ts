@@ -171,7 +171,9 @@ export const ompLaunchContribution = (
       }
       return Result.succeed({
         executable: target.executable,
-        args: [...target.prefixArgs, "--config", { generated: OMP_OVERLAY_FILE }, description.filter, ...promptArgs],
+        // Explicit launch keeps OMP from hoisting a forwarded prompt word into
+        // a different subcommand and dropping the curated launch flags.
+        args: [...target.prefixArgs, ...(prompt === undefined ? [] : ["launch"]), "--config", { generated: OMP_OVERLAY_FILE }, description.filter, ...promptArgs],
         generated: [],
         env: {},
         envNames: []

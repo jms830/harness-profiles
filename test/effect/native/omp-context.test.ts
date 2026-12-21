@@ -37,7 +37,7 @@ describe("OMP context", () => {
     // A newline selects OMP's literal prompt path instead of its file loader.
     const prompted = ompLaunchContribution(describeOmpContext({ grants, mcpRequested: [], version: "19.4.1" }), target, "Look at @fixture.txt.")
     if (Result.isFailure(prompted)) throw new Error(prompted.failure.message)
-    expect(prompted.success.args).toEqual(["--config", { generated: "hprof-omp.yml" }, "--skills=alpha,private-one", "--append-system-prompt", "Look at @fixture.txt.\n"])
+    expect(prompted.success.args).toEqual(["launch", "--config", { generated: "hprof-omp.yml" }, "--skills=alpha,private-one", "--append-system-prompt", "Look at @fixture.txt.\n"])
     expect(prompted.success.generated).toEqual([])
     for (const version of [null, "19.3.0", "20.0.0"]) {
       const prompt = ompLaunchContribution(describeOmpContext({ grants, mcpRequested: [], version }), target, "fixture")
