@@ -48,6 +48,7 @@ import {
 } from "./render-common.ts"
 
 export const HERMES_QUALIFIED_VERSION = "1.0.4"
+const HERMES_QUALIFIED_COMMIT = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
 const EXCLUDED_DIRS = new Set([".git", ".github", ".hub", ".archive", ".curator_backups", ".locks", ".hermes-dist", ".venv", "venv", "node_modules", "site-packages", "__pycache__", ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache"])
 const SUPPORT_DIRS = new Set(["references", "templates", "assets", "scripts"])
 const WALK_LIMIT = 5000
@@ -186,8 +187,8 @@ export const anchorHermesPath = (home: string, entry: string, paths = path): str
 }
 
 type HermesPathResolution =
-  | { readonly status: "resolved"; readonly path: string }
-  | { readonly status: "missing" | "unresolved"; readonly path: null }
+  | { readonly status: "resolved" | "missing"; readonly path: string }
+  | { readonly status: "unresolved"; readonly path: null }
 
 /** Resolve path components in native order, including targets of dangling symlinks. */
 const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string): Effect.fn.Return<HermesPathResolution, never, FileSystem.FileSystem> {
@@ -224,7 +225,9 @@ const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string)
   }
   const final = yield* Effect.result(fs.realPath(directory))
   if (Result.isSuccess(final)) return { status: "resolved", path: final.success }
-  return { status: final.failure.reason._tag === "NotFound" ? "missing" : "unresolved", path: null }
+  return final.failure.reason._tag === "NotFound"
+    ? { status: "missing", path: directory }
+    : { status: "unresolved", path: null }
 })
 
 const asList = (value: unknown): ReadonlyArray<unknown> => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value])
@@ -248,7 +251,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     const text = yield* fs.readFileString(configFile).pipe(Effect.mapError(() => renderError("RENDER_TARGET_CONFIG_INVALID", `config.yaml unreadable: ${configFile}`)))
     let parsed: unknown
     try {
-      const doc = parseDocument(text, { logLevel: "silent" })
+      const doc = parseDocument(text, { logLevel: "silent", merge: true })
       if (doc.errors.length > 0) throw new Error("invalid")
       parsed = doc.toJS() ?? {}
     } catch {
@@ -260,7 +263,8 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     config = parsed as Record<string, unknown>
   }
   const skillsCfg = typeof config.skills === "object" && config.skills !== null && !Array.isArray(config.skills) ? config.skills as Record<string, unknown> : {}
-  const localReal = yield* fs.realPath(localSkillsDir).pipe(Effect.orElseSucceed(() => localSkillsDir))
+  const localResolution = yield* resolveHermesPath(home, "skills")
+  const localReal = localResolution.path ?? localSkillsDir
 
   const externalDirs: Array<ExternalDirFact> = []
   for (const entry of asList(skillsCfg.external_dirs)) {
@@ -275,12 +279,12 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       continue
     }
     const resolution = yield* resolveHermesPath(home, raw)
-    const resolved = resolution.path
+    const resolved = resolution.status === "resolved" ? resolution.path : null
     if (resolved === null || !(yield* isDir(fs, resolved))) {
       externalDirs.push({ raw, resolved, kind: resolution.status === "unresolved" ? "unresolved" : "missing", names: [] })
       continue
     }
-    if (resolved === localReal) {
+    if (path.relative(localReal, resolved) === "") {
       externalDirs.push({ raw, resolved, kind: "local-skills-dir", names: [] })
       continue
     }
@@ -298,7 +302,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     .filter(([key]) => !["external_dirs", "disabled", "platform_disabled", "create_dir"].includes(key))
     .map(([key, value]) => ({ key: safeKey(key), value: typeof value === "boolean" || typeof value === "number" ? value : "<omitted>" as const }))
     .sort((a, b) => a.key.localeCompare(b.key))
-  const localSkills = (yield* isDir(fs, localSkillsDir)) ? yield* walkSkills(localSkillsDir) : []
+  const localSkills = (yield* isDir(fs, localReal)) ? yield* walkSkills(localReal) : []
   let createDir: CreateDirFact | null = null
   const createRaw = typeof skillsCfg.create_dir === "string" ? skillsCfg.create_dir.trim() : ""
   if (createRaw) {
@@ -306,7 +310,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     else {
       const resolution = yield* resolveHermesPath(home, createRaw)
       const real = resolution.path
-      if (real !== localReal) {
+      if (real === null || path.relative(localReal, real) !== "") {
         createDir = real !== null && (yield* isDir(fs, real))
           ? { raw: createRaw, resolved: real, status: "scanned", skills: yield* walkSkills(real) }
           : { raw: createRaw, resolved: null, status: resolution.status === "unresolved" ? "unresolved" : "missing", skills: [] }
@@ -365,7 +369,8 @@ const installedVersion = Effect.fnUntraced(function*(dir: string) {
   if (!Number.isSafeInteger(distance) || distance < 0) return null
   return {
     version: distance > 0 && version === stamp.baseVersion ? `${version}+${distance}` : version,
-    exactRelease: !stamp.dirty && distance === 0 && !knownChannel && version === base
+    exactRelease: stamp.commit.toLowerCase() === HERMES_QUALIFIED_COMMIT
+      && !stamp.dirty && distance === 0 && !knownChannel && version === base
   }
 })
 
@@ -527,7 +532,7 @@ export const renderHermes = (input: {
   )
   const shadows = grants.filter((g) => g.afterApply === "shadowed-by-local").map((g) => g.name)
   const createShadows = grants.filter((g) => g.afterApply === "shadowed-by-create-dir").map((g) => g.name)
-  const qualified = input.runtime.version === HERMES_QUALIFIED_VERSION && input.runtime.exactRelease !== false
+  const qualified = input.runtime.version === HERMES_QUALIFIED_VERSION && input.runtime.exactRelease === true
   return {
     harness: "hermes",
     mode: input.mode,

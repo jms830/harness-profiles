@@ -132,7 +132,8 @@ has no binding fields (tested).
 - The Hermes semantics are bounded to v1.0.4 source. Other versions are reported as `unqualified`.
   A packaged install stamp takes precedence over package metadata. Point `--runtime` at the stamp's
   directory when the package stores it separately. Channel and commit builds keep their stamped
-  identities. Modified builds remain unqualified even when their stamp shows the release number. A source checkout with only a `0.0.0` placeholder and no usable stamp reports an unknown
+  identities. Qualification requires the install stamp to name the tested release commit. Package metadata alone
+  can report a version, while modified or differently built revisions remain unqualified. A source checkout with only a `0.0.0` placeholder and no usable stamp reports an unknown
   version.
 - MCP selections are not rendered for Hermes or Orca in this slice, and the targets' MCP config is
   not inspected.

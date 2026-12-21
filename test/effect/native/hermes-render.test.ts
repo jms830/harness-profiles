@@ -101,6 +101,8 @@ describe("hprof render hermes", () => {
     const file = path.join(install, "install-stamp.json")
     fs.writeFileSync(file, JSON.stringify(stamp))
     expect(runtime()).toMatchObject({ version: "1.0.4", source: "install-stamp", qualified: true })
+    fs.writeFileSync(file, JSON.stringify({ ...stamp, commit: "1".repeat(40) }))
+    expect(runtime()).toMatchObject({ version: "1.0.4", source: "install-stamp", qualified: false })
     fs.writeFileSync(file, JSON.stringify({ ...stamp, distance: 1 }))
     expect(runtime()).toMatchObject({ version: "1.0.4+1", source: "install-stamp", qualified: false })
     const stampOnly = path.join(w.root, "stamp-only")
@@ -349,6 +351,22 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.createDir).toMatchObject({ status: "scanned", count: 1 })
     noSecrets(JSON.stringify(r))
+  })
+
+  test("applies a YAML merge that supplies create_dir", () => {
+    const w = withCreateDir()
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "defaults: &defaults\n  create_dir: agent-skills\nskills:\n  <<: *defaults\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
+  test("a create_dir equal to the local skills path counts as unset before the directory exists", () => {
+    const w = fresh()
+    const target = path.join(w.root, "new-profile")
+    fs.mkdirSync(target)
+    fs.writeFileSync(path.join(target, "config.yaml"), "skills:\n  create_dir: skills\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", target, "--json"))
+    expect(r.createDir).toBeNull()
   })
 
   test("without create_dir the field is null; a value equal to the local skills dir counts as unset", () => {
