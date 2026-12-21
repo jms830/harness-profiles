@@ -197,6 +197,7 @@ describe("profile prompt planning", () => {
     const shared = await plan(withOmp({ text: MARKER }).file, "omp")
     expect(shared.prompt).toMatchObject({ origin: "shared", source: "inline", characters: MARKER.length })
     expect(shared.prompt!.delivery).toContain("--append-system-prompt")
+    expect(shared.nativeControls).toContain("--append-system-prompt <literal profile prompt; replaces APPEND_SYSTEM.md>")
     expect(shared.generated).toEqual([{ relative: "hprof-omp.yml", content: expect.stringContaining(JSON.stringify(path.join(shared.viewRoot, shared.id, "skills"))) }])
     expect(shared.launch && "args" in shared.launch ? shared.launch.args.slice(-2) : shared.launch).toEqual(["--append-system-prompt", `${MARKER}\n`])
     expect(shared.launch && "notices" in shared.launch && shared.launch.notices).toContain("hprof: the OMP profile prompt replaces project and user APPEND_SYSTEM.md; OMP's base prompt still applies.")

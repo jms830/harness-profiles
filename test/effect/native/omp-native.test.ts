@@ -108,6 +108,11 @@ test("apply and run share an OMP generation and deliver only the validated liter
   expect(launched.exitCode).toBe(0)
   expect(JSON.parse(launched.stdout.toString())).toEqual({ literal: `${prompt}\n`, overlay: true })
   expect(launched.stderr.toString()).toContain("replaces project and user APPEND_SYSTEM.md")
+  write(shim, 'console.log("omp/19.6.1-rc.1")')
+  const prerelease = cli("run")
+  expect(prerelease.exitCode).not.toBe(0)
+  expect(prerelease.stderr.toString()).toContain("OMP_PROMPT_UNQUALIFIED")
+  expect(prerelease.stderr.toString()).toContain("19.6.1-rc.1")
 })
 
 describe.skipIf(!available)("hprof run: OMP 19.4.1 ordinary context with the native positive filter", () => {
