@@ -106,9 +106,11 @@ export interface HermesTargetFacts {
   readonly sensitiveFiles: ReadonlyArray<string>
 }
 
+const FOLDER_ALIASES_ONLY = Symbol("folder aliases only")
+type CatalogName = string | typeof FOLDER_ALIASES_ONLY | null
+
 /** Hermes defaults an absent name to the folder and skips invalid catalog names. */
-const nativeName = (body: string, folder: string): string | null => {
-  const text = body.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
+const nativeName = (text: string, folder: string): CatalogName => {
   if (!text.startsWith("---")) return folder
   const rest = text.slice(3)
   const closing = /\n---[ \t\n]*\n/.exec(rest)
@@ -120,7 +122,9 @@ const nativeName = (body: string, folder: string): string | null => {
     const front: unknown = document.toJS()
     if (front === null || typeof front !== "object" || !Object.hasOwn(front, "name")) return folder
     const name = (front as Record<string, unknown>).name
-    return typeof name === "string" ? name : null
+    // Python can slice a list-valued name, so the catalog still considers
+    // its folder and relative path aliases.
+    return typeof name === "string" ? name : Array.isArray(name) ? FOLDER_ALIASES_ONLY : null
   } catch {
     // Hermes uses the final key:value occurrence if its YAML parser fails.
     let name = folder
@@ -136,6 +140,37 @@ const exists = (fs: FileSystem.FileSystem, p: string) => fs.exists(p).pipe(Effec
 const isDir = (fs: FileSystem.FileSystem, p: string) =>
   fs.stat(p).pipe(Effect.map((s) => s.type === "Directory"), Effect.orElseSucceed(() => false))
 
+const inspectSkillMarker = Effect.fnUntraced(function*(fs: FileSystem.FileSystem, real: string) {
+  const target = yield* fs.realPath(path.join(real, "SKILL.md")).pipe(Effect.orElseSucceed(() => null))
+  const info = target === null ? null : yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
+  return { target: target !== null && info?.type === "File" && inside(real, target) ? target : null, isDirectory: info?.type === "Directory" }
+})
+
+const readCatalogName = Effect.fnUntraced(function*(fs: FileSystem.FileSystem, target: string | null, folder: string) {
+  if (target === null) return null
+  const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
+  if (body === null) return null
+  // Python reads UTF-8 without the BOM and normalizes newlines before
+  // slicing 4,000 Unicode characters from the body.
+  const normalized = body.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
+  const header = Array.from(normalized.slice(0, CATALOG_HEADER_LIMIT * 2)).slice(0, CATALOG_HEADER_LIMIT).join("")
+  const name = nativeName(header, folder)
+  return typeof name === "string" ? Array.from(name).slice(0, CATALOG_NAME_LIMIT).join("") : name
+})
+
+/** An external mount must also be representable in Hermes's own catalog. */
+export const inspectHermesGrants = Effect.fnUntraced(function*(grants: ReadonlyArray<GrantedSkill>) {
+  const fs = yield* FileSystem.FileSystem
+  return yield* Effect.forEach(grants, (skill) => Effect.gen(function*() {
+    const marker = yield* inspectSkillMarker(fs, skill.path)
+    const name = yield* readCatalogName(fs, marker.target, path.basename(skill.path))
+    if (typeof name !== "string") {
+      return yield* renderError("RENDER_UNREPRESENTABLE", `skill ${skill.id}: Hermes cannot read a catalog name from the canonical bundle`)
+    }
+    return { ...skill, name }
+  }))
+})
+
 /** Skills under a directory with Hermes' walk exclusions (symlinks followed, bounded, cycle-safe). */
 const walkSkills = Effect.fnUntraced(function*(root: string) {
   if (hasExcludedComponent(root)) return []
@@ -150,28 +185,17 @@ const walkSkills = Effect.fnUntraced(function*(root: string) {
     visited++
     const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => [] as Array<string>))
     const hasMarker = entries.includes("SKILL.md")
-    const target = hasMarker
-      ? yield* fs.realPath(path.join(real, "SKILL.md")).pipe(Effect.orElseSucceed(() => null))
-      : null
-    const info = target === null ? null : yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
-    // A dangling marker still prunes support directories in Hermes. Only
-    // resolved, regular in-bundle markers are safe to read.
-    const prunesSupport = hasMarker && info?.type !== "Directory"
-    if (target !== null && info?.type === "File" && inside(real, target)) {
-      const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
-      if (body !== null) {
-        const folder = path.basename(dir)
-        // Hermes counts Python characters, not UTF-16 units.
-        const header = Array.from(body.slice(0, CATALOG_HEADER_LIMIT * 2)).slice(0, CATALOG_HEADER_LIMIT).join("")
-        const declaredName = nativeName(header, folder)
-        if (declaredName !== null) {
-          const name = Array.from(declaredName).slice(0, CATALOG_NAME_LIMIT).join("")
-          const relative = path.relative(root, dir).split(path.sep).join("/") || "."
-          const earlier = found.get(real)
-          const aliases = [...new Set([...(earlier?.aliases ?? []), name, folder, relative])]
-          found.set(real, { name: earlier?.name ?? name, path: real, aliases })
-        }
-      }
+    const marker = hasMarker ? yield* inspectSkillMarker(fs, real) : null
+    // A dangling marker still prunes support directories in Hermes.
+    const prunesSupport = marker !== null && !marker.isDirectory
+    const folder = path.basename(dir)
+    const declaredName = yield* readCatalogName(fs, marker?.target ?? null, folder)
+    if (declaredName !== null) {
+      const name = declaredName === FOLDER_ALIASES_ONLY ? folder : declaredName
+      const relative = path.relative(root, dir).split(path.sep).join("/") || "."
+      const earlier = found.get(real)
+      const aliases = [...new Set([...(earlier?.aliases ?? []), name, folder, relative])]
+      found.set(real, { name: earlier?.name ?? name, path: real, aliases })
     }
     const chain = [...ancestors, real]
     for (const entry of [...entries].sort().reverse()) {

@@ -248,6 +248,11 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const render = () => json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     fs.writeFileSync(file, `---\nname: alpha\ndescription: ${"🍎".repeat(3900)}\n---\n`)
     expect(render().grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+    const prefix = "---\nname: alpha\ndescription: "
+    const suffix = "\n---\n"
+    const boundary = prefix + "x".repeat(4000 - prefix.length - suffix.length) + suffix
+    fs.writeFileSync(file, "\uFEFF" + boundary.replaceAll("\n", "\r\n"), "utf8")
+    expect(render().grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
     fs.writeFileSync(file, `---\nname: alpha\ndescription: ${"x".repeat(4000)}\n---\n`)
     expect(render().grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
   })
@@ -274,6 +279,25 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
     expect(r.createDir).toMatchObject({ count: 0, shadows: [] })
+  })
+
+  test("sequence names still claim their folder aliases", () => {
+    const w = withCreateDir()
+    fs.writeFileSync(path.join(w.hermes, "agent-skills", "alpha", "SKILL.md"), "---\nname: [other]\n---\n")
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
+  test("a canonical grant Hermes cannot list is refused", () => {
+    const w = fresh({ granted: ["on"] })
+    const file = path.join(w.skills, "alpha", "SKILL.md")
+    fs.writeFileSync(file, "---\nname: on\ndescription: fixture\n---\n")
+    const args = ["render", w.file, "dev", "hermes", "--target", w.hermes, "--json"]
+    const rejected = hprof(...args)
+    expect(rejected.status).toBe(1)
+    expect(rejected.stderr).toContain("RENDER_UNREPRESENTABLE")
+    fs.writeFileSync(file, '---\nname: "on"\ndescription: fixture\n---\n')
+    expect(json(hprof(...args)).grants[0]).toMatchObject({ name: "on", afterApply: "listed" })
   })
 
   test.skipIf(process.platform === "win32")("local precedence follows the logical skills link", () => {

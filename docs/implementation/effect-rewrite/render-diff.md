@@ -40,7 +40,8 @@ there is no `skills.create_dir` and no project/cwd skill scan no longer hold.
 
 What the render produces:
 - **Fragment:** `skills.external_dirs` lists one canonical absolute skill folder per grant. The
-  export is independent: no hprof state paths are used (Option A).
+  export is independent: no hprof state paths are used (Option A). The renderer refuses a canonical
+  grant when Hermes cannot derive a catalog name from its skill header.
 - **Per grant:** whether it is mounted now, and its effect after applying the fragment: `listed`,
   `shadowed-by-local`, `shadowed-by-create-dir`, `unresolved-create-dir`, `disabled` or
   `disabled-on-platform`.

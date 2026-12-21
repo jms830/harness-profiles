@@ -10,7 +10,7 @@ import { Console, Effect, Option, Result } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { Identifier, loadManifest } from "../domain/manifest.ts"
 import { resolveProfile } from "../domain/skills.ts"
-import { hermesRuntime, type HermesRender, inspectHermesTarget, renderHermes } from "../native/hermes/render.ts"
+import { hermesRuntime, type HermesRender, inspectHermesGrants, inspectHermesTarget, renderHermes } from "../native/hermes/render.ts"
 import { currentHost, type GrantedSkill, RenderError, renderError, type RuntimeFacts } from "../native/hermes/render-common.ts"
 import { inspectOrcaBot, OrcaBotRuntimes, type OrcaRender, renderOrca } from "../native/orca/render.ts"
 import { selectMcp } from "../native/pi/mcp.ts"
@@ -106,7 +106,7 @@ export const renderCommand = Command.make(
       const mcpSelected = Result.isSuccess(mcp) ? mcp.success.map((s) => s.name) : []
       const common = { granted, host: here, mode, stateRoot: loaded.data.stateRoot, mcpSelected }
       const result = harness === "hermes"
-        ? renderHermes({ ...common, facts: yield* inspectHermesTarget(target), runtime: yield* hermesRuntime(Option.getOrUndefined(runtime)) })
+        ? renderHermes({ ...common, facts: yield* inspectHermesTarget(target), granted: yield* inspectHermesGrants(granted), runtime: yield* hermesRuntime(Option.getOrUndefined(runtime)) })
         : renderOrca({ ...common, facts: yield* inspectOrcaBot(target), botRuntime: Option.getOrUndefined(botRuntime), runtime: runtimeFacts(Option.getOrUndefined(runtime)) })
       if (result instanceof RenderError) return yield* result
       // With a local bindings file, name where every canonical path came from (E22). The bindings
