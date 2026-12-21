@@ -72,6 +72,7 @@ describe("OMP context", () => {
 
   test("forwarding refuses skills/profile/alias/config/extension overrides and subcommands", () => {
     expect(Result.isSuccess(validateForwarded("omp", ["--mode", "rpc", "--no-session", "--offline", "-p", "hello world"]))).toBe(true)
+    expect(Result.isSuccess(validateForwarded("omp", ["--session-id", "cf7b5a19-971c-4729-b194-43c890dfbae9", "-p", "hi"]))).toBe(true)
     for (const args of [["--skills=x"], ["--no-skills"], ["--profile", "p"], ["--alias", "x"], ["--config", "f.yml"], ["-e", "ext"], ["--resume"], ["skill", "list"], ["config", "set"], ["login"], ["install", "x"], ["secrets", "list"], ["wt"], ["q", "hello"], ["size-bench"], ["wm-bench"], ["search", "x"], ["web-search", "x"]]) {
       expect(Result.isFailure(validateForwarded("omp", args))).toBe(true)
     }

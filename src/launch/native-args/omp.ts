@@ -21,6 +21,15 @@ export const ompInventory: NativeArgInventory = {
     pass(["--model"], "one", "model choice"),
     pass(["--thinking"], "one", "thinking level"),
     pass(["--mode"], "one", "output mode"),
+    {
+      names: ["--session-id"],
+      arity: "one",
+      class: "merge",
+      reason: "opens a named session scoped to the profile and working directory",
+      value: (id) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && id.length === 36
+        ? { class: "pass" }
+        : { class: "refuse", reason: "expected a lowercase UUID" }
+    },
     pass(["--print", "-p"], "none", "non-interactive output"),
     pass(["--no-session"], "none", "ephemeral session"),
     pass(["--offline"], "none", "offline mode"),

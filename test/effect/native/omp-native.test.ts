@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { ompSessionDirectory } from "../../../src/launch/lifetime.ts"
 
 const main = path.resolve(import.meta.dir, "../../../src/main.ts")
 const OMP = process.env.HPROF_OMP_BIN ?? "/tmp/hprof-omp/npm/node_modules/.bin/omp"
@@ -167,4 +168,159 @@ describe.skipIf(!available)("hprof run: OMP 19.4.1 ordinary context with the nat
     expect(mcp.status).not.toBe(0)
     expect(mcp.stderr).toContain("OMP_MCP_UNSUPPORTED")
   }, 120_000)
+})
+
+describe("hprof run: scoped OMP session IDs", () => {
+  const sessionId = "12345678-1234-4234-abcd-123456789abc"
+  const setup = (version: string) => {
+    const w = world()
+    const manifest = JSON.parse(fs.readFileSync(w.file, "utf8"))
+    const shim = path.join(w.root, "omp-session-fixture.mjs")
+    write(shim, `
+      import { existsSync, writeFileSync } from "node:fs"
+      import { join } from "node:path"
+      const args = process.argv.slice(2)
+      if (args.includes("--version")) console.log(${JSON.stringify(version)})
+      else {
+        const separator = args.indexOf("--")
+        const options = separator < 0 ? args : args.slice(0, separator)
+        const take = (flag) => options.includes(flag) ? options[options.indexOf(flag) + 1] : null
+        const scope = take("--session-dir")
+        const id = take("--session-id")
+        const record = scope && id ? join(scope, id + ".json") : null
+        const resumed = record !== null && existsSync(record)
+        const ephemeral = options.includes("--no-session")
+        const outsideScope = id !== null && ["ordinary", "live"].some(
+          (kind) => existsSync(join(process.env.HOME, kind + "-" + id))
+        )
+        if (ephemeral && resumed || !resumed && outsideScope) {
+          console.error("Session id is already in use")
+          process.exit(1)
+        }
+        if (record !== null && !resumed && !ephemeral) writeFileSync(record, process.cwd())
+        console.log(JSON.stringify({ route: args[0], forwarded: args.at(-1), cwd: process.cwd(), explicitCwd: take("--cwd"), scope, id, resumed }))
+      }
+    `)
+    manifest.base = []
+    manifest.targets.omp = { executable: process.execPath, prefixArgs: [shim], env: [] }
+    write(w.file, JSON.stringify(manifest))
+    const runCli = (...native: string[]) => Bun.spawnSync(
+      [process.execPath, main, "run", w.file, "dev", "omp", "degraded", "--", ...native],
+      { cwd: w.root, env: w.env, stdout: "pipe", stderr: "pipe" }
+    )
+    const runJson = (...native: string[]) => {
+      const result = runCli(...native)
+      expect(result.exitCode).toBe(0)
+      return JSON.parse(result.stdout.toString())
+    }
+    return { ...w, manifest, runCli, runJson }
+  }
+
+  test("case-sensitive Windows projects get distinct session directories", () => {
+    const privateRoot = "C:\\hprof\\native"
+    expect(ompSessionDirectory(privateRoot, "C:\\Projects\\Alpha")).not.toBe(
+      ompSessionDirectory(privateRoot, "C:\\Projects\\alpha")
+    )
+  })
+
+  test("an unused ID can run ephemerally, and an existing ID is refused", () => {
+    const w = setup("19.4.2")
+    const freshSession = w.runJson("--session-id", sessionId, "--no-session")
+    expect(freshSession).toMatchObject({ id: sessionId, resumed: false })
+    expect(fs.existsSync(path.join(freshSession.scope, `${sessionId}.json`))).toBe(false)
+    expect(w.runJson("--session-id", sessionId)).toMatchObject({ resumed: false })
+    const existing = w.runCli("--session-id", sessionId, "--no-session")
+    expect(existing.exitCode).not.toBe(0)
+    expect(existing.stderr.toString()).toContain("already in use")
+  })
+
+  test("ordinary and live native ID collisions fail without opening an out-of-scope session", () => {
+    for (const kind of ["ordinary", "live"]) {
+      const w = setup("19.4.2")
+      fs.writeFileSync(path.join(w.home, `${kind}-${sessionId}`), "")
+      const collision = w.runCli("--session-id", sessionId)
+      expect(collision.exitCode).toBe(1)
+      expect(collision.stderr.toString()).toContain("already in use")
+      expect(collision.stdout.toString()).toBe("")
+    }
+  })
+
+  test("same-directory sessions reopen after remove, and a different directory starts fresh", () => {
+    const w = setup("19.4.2")
+    const first = w.runJson("--session-id", sessionId, "spot")
+    expect(first).toMatchObject({ route: "launch", forwarded: "spot", cwd: w.manifest.profiles.dev.cwd, explicitCwd: w.manifest.profiles.dev.cwd, id: sessionId, resumed: false })
+    expect(first.scope).toContain(path.join("native", "omp-sessions"))
+    const removed = Bun.spawnSync([process.execPath, main, "remove", w.file, "dev", "omp"], { cwd: w.root, env: w.env, stdout: "pipe", stderr: "pipe" })
+    expect(removed.exitCode).toBe(0)
+    expect(w.runJson("--session-id", sessionId)).toMatchObject({ scope: first.scope, resumed: true })
+    const other = path.join(w.root, "another-project")
+    fs.mkdirSync(other)
+    w.manifest.profiles.dev.cwd = other
+    write(w.file, JSON.stringify(w.manifest))
+    const next = w.runJson("--session-id", sessionId)
+    expect(next).toMatchObject({ cwd: other, explicitCwd: other, id: sessionId, resumed: false })
+    expect(next.scope).not.toBe(first.scope)
+  })
+
+  test("older, prerelease and unknown OMP refuse named sessions before applying a view", () => {
+    for (const version of ["19.4.1", "19.4.2-rc.1", "unknown"]) {
+      const w = setup(version)
+      const attempted = w.runCli("--session-id", sessionId)
+      expect(attempted.exitCode).not.toBe(0)
+      expect(attempted.stderr.toString()).toContain("--session-id requires OMP 19.4.2 or later")
+      expect(fs.existsSync(path.join(w.root, "state"))).toBe(false)
+      expect(w.runJson("--", "--session-id", sessionId)).toMatchObject({ id: null, scope: null })
+    }
+  })
+
+  test("ACP mode refuses a named session before applying a view", () => {
+    const w = setup("19.4.2")
+    const attempted = w.runCli("--session-id", sessionId, "--mode", "rpc", "--mode", "acp")
+    expect(attempted.exitCode).not.toBe(0)
+    expect(attempted.stderr.toString()).toContain("ACP mode does not open named sessions")
+    expect(fs.existsSync(path.join(w.root, "state"))).toBe(false)
+
+    expect(w.runJson("--mode", "acp", "--mode", "rpc", "--session-id", sessionId)).toMatchObject({ id: sessionId, resumed: false })
+    expect(w.runJson("--session-id", sessionId, "--", "--mode", "acp")).toMatchObject({ id: sessionId, resumed: true })
+  })
+
+  test("an invalid mode after ACP cannot reach view creation", () => {
+    const w = setup("19.4.2")
+    const attempted = w.runCli("--mode", "acp", "--mode", "invalid", "--session-id", sessionId)
+    expect(attempted.exitCode).not.toBe(0)
+    expect(attempted.stderr.toString()).toContain("named sessions require a recognized mode")
+    expect(fs.existsSync(path.join(w.root, "state"))).toBe(false)
+  })
+
+  test("unsafe named-session storage leaves the current view in place", () => {
+    const w = setup("19.4.2")
+    w.runJson()
+    const view = path.join(w.root, "state", "profiles", "dev", "omp")
+    const receipt = path.join(view, "receipt.json")
+    const before = fs.readFileSync(receipt, "utf8")
+    const generations = fs.readdirSync(path.join(view, "generations"))
+    fs.writeFileSync(path.join(view, "native", "omp-sessions"), "existing user file")
+    const other = path.join(w.root, "another-project")
+    fs.mkdirSync(other)
+    w.manifest.profiles.dev.cwd = other
+    write(w.file, JSON.stringify(w.manifest))
+
+    const failed = w.runCli("--session-id", sessionId)
+    expect(failed.exitCode).not.toBe(0)
+    expect(failed.stderr.toString()).toContain("VIEW_UNSAFE_PATH")
+    expect(failed.stdout.toString()).toBe("")
+    expect(fs.readFileSync(receipt, "utf8")).toBe(before)
+    expect(fs.readdirSync(path.join(view, "generations"))).toEqual(generations)
+  })
+
+  test("ambiguous and malformed session selectors are rejected without creating a view", () => {
+    const w = setup("19.6.1")
+    for (const args of [
+      ["--session-id", "invalid"],
+      ["--session-id", sessionId, "--session-id", sessionId],
+      ["--session-id", sessionId, "--session-dir", w.root],
+      ["--session-id", sessionId, "--cwd", w.root]
+    ]) expect(w.runCli(...args).exitCode).not.toBe(0)
+    expect(fs.existsSync(path.join(w.root, "state"))).toBe(false)
+  })
 })
