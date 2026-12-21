@@ -356,11 +356,16 @@ const STALE = "stale plan; regenerate after manifest/source/path changes"
  * `join` (explicit `hprof apply`) a live session refuses with VIEW_IN_USE.
  * `held`: the caller already holds the writer lock (launch admission applies and
  * registers its lease in one hold, so no other launch can repoint in between).
+ * `prepareNativeState`: allocate native launch state after validation and before changing the view.
  */
 export const applyView = <E, R>(
   plan: ViewPlan,
   replan: Effect.Effect<{ readonly id: string }, E, R>,
-  options: { readonly join?: boolean; readonly held?: boolean } = {}
+  options: {
+    readonly join?: boolean
+    readonly held?: boolean
+    readonly prepareNativeState?: Effect.Effect<void, ViewError | PlatformError, FileSystem.FileSystem>
+  } = {}
 ) =>
   toViewError(Effect.gen(function*() {
     if (!plan.capability.launch || plan.mode === "describe") {
@@ -398,7 +403,11 @@ export const applyView = <E, R>(
       if (existing && !sameEntries(existing.entries, entries)) {
         return yield* viewError("VIEW_SETTINGS_CHANGED", "generated files changed for this plan; remove view explicitly first")
       }
-      if (receipt.current === plan.id) return { planId: plan.id, generation: dir, unchanged: true }
+      const prepareNativeState = options.prepareNativeState ?? Effect.void
+      if (receipt.current === plan.id) {
+        yield* prepareNativeState
+        return { planId: plan.id, generation: dir, unchanged: true }
+      }
       const owned = receipt.nativeEntries["settings.json"]
       if (!owned && (yield* exists(nativeFile))) return yield* viewError("VIEW_UNOWNED", "unowned native settings.json")
       if (owned && owned.kind !== "file") return yield* viewError("VIEW_SETTINGS_CHANGED", "native settings.json is not an owned file; remove view explicitly first")
@@ -422,6 +431,7 @@ export const applyView = <E, R>(
       const nativeEntries: Record<string, Entry> = { "settings.json": { kind: "file", hash: digest(settings) }, ...wanted }
       const collision = !receipt.generations.some((g) => g.id === plan.id) && (yield* exists(dir))
       if (collision) return yield* viewError("VIEW_UNOWNED", "unowned generation collision; not claiming it in a recovery journal")
+      yield* prepareNativeState
       // Every refusal is above: from here the native settings replacement and the selection commit both proceed.
       if (replaceSettings) receipt = yield* replaceNativeSettings(root, plan.privateRoot, receipt, settings)
       if (receipt.generations.some((g) => g.id === plan.id)) {

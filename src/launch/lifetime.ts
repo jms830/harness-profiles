@@ -217,8 +217,11 @@ export const launchProfile = <E, R>(
     // One lock hold: apply (adding a generation and repointing if this plan is new, even beside running
     // sessions), then register this session's lease. The child only ever reads its own generation.
     const admit = Effect.gen(function*() {
-      const applied = yield* applyView({ ...plan, generated: [...(plan.generated ?? []), ...contribution.generated] }, replan, { join: true, held: true })
-      if (session !== null) yield* safeDirectory(session.directory)
+      const applied = yield* applyView({ ...plan, generated: [...(plan.generated ?? []), ...contribution.generated] }, replan, {
+        join: true,
+        held: true,
+        ...(session === null ? {} : { prepareNativeState: safeDirectory(session.directory) })
+      })
       return yield* Effect.fromResult(nativeInvocation(invocationPlan, applied.generation, forwarded, process.platform, native))
     })
     return yield* withLease(root, admit, (invocation) => Effect.gen(function*() {

@@ -284,6 +284,35 @@ describe("hprof run: scoped OMP session IDs", () => {
     expect(w.runJson("--session-id", sessionId, "--", "--mode", "acp")).toMatchObject({ id: sessionId, resumed: true })
   })
 
+  test("an invalid mode after ACP cannot reach view creation", () => {
+    const w = setup("19.4.2")
+    const attempted = w.runCli("--mode", "acp", "--mode", "invalid", "--session-id", sessionId)
+    expect(attempted.exitCode).not.toBe(0)
+    expect(attempted.stderr.toString()).toContain("named sessions require a recognized mode")
+    expect(fs.existsSync(path.join(w.root, "state"))).toBe(false)
+  })
+
+  test("unsafe named-session storage leaves the current view in place", () => {
+    const w = setup("19.4.2")
+    w.runJson()
+    const view = path.join(w.root, "state", "profiles", "dev", "omp")
+    const receipt = path.join(view, "receipt.json")
+    const before = fs.readFileSync(receipt, "utf8")
+    const generations = fs.readdirSync(path.join(view, "generations"))
+    fs.writeFileSync(path.join(view, "native", "omp-sessions"), "existing user file")
+    const other = path.join(w.root, "another-project")
+    fs.mkdirSync(other)
+    w.manifest.profiles.dev.cwd = other
+    write(w.file, JSON.stringify(w.manifest))
+
+    const failed = w.runCli("--session-id", sessionId)
+    expect(failed.exitCode).not.toBe(0)
+    expect(failed.stderr.toString()).toContain("VIEW_UNSAFE_PATH")
+    expect(failed.stdout.toString()).toBe("")
+    expect(fs.readFileSync(receipt, "utf8")).toBe(before)
+    expect(fs.readdirSync(path.join(view, "generations"))).toEqual(generations)
+  })
+
   test("ambiguous and malformed session selectors are rejected without creating a view", () => {
     const w = setup("19.6.1")
     for (const args of [
