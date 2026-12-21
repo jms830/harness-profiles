@@ -5,6 +5,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml"
+import { anchorHermesPath } from "../../../src/native/hermes/render.ts"
 import { hprof, SECRETS, snapshot, world } from "../../fixtures/render/world.ts"
 
 const worlds: Array<ReturnType<typeof world>> = []
@@ -91,7 +92,7 @@ describe("hprof render hermes", () => {
     const install = path.join(w.root, "install")
     fs.mkdirSync(install)
     fs.writeFileSync(path.join(install, "pyproject.toml"), '[project]\nname = "hermes-agent"\nversion = "0.0.0"\n')
-    const runtime = () => json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--runtime", install, "--json")).runtime
+    const runtime = (dir = install) => json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--runtime", dir, "--json")).runtime
     expect(runtime()).toMatchObject({ version: null, source: "package-metadata", qualified: false })
     const stamp = {
       commit: "3158e0779add50282a6fa69e16e4eb2a26a9a623",
@@ -102,6 +103,13 @@ describe("hprof render hermes", () => {
     expect(runtime()).toMatchObject({ version: "1.0.4", source: "install-stamp", qualified: true })
     fs.writeFileSync(file, JSON.stringify({ ...stamp, distance: 1 }))
     expect(runtime()).toMatchObject({ version: "1.0.4+1", source: "install-stamp", qualified: false })
+    const stampOnly = path.join(w.root, "stamp-only")
+    fs.mkdirSync(stampOnly)
+    fs.writeFileSync(path.join(stampOnly, "install-stamp.json"), JSON.stringify({ ...stamp, displayVersion: "1.0.4 (stable #1, 3158e07)" }))
+    expect(runtime(stampOnly)).toMatchObject({ version: "1.0.4 (stable #1, 3158e07)", source: "install-stamp", qualified: false })
+    const wrapper = path.join(w.root, "hermes-wrapper")
+    fs.writeFileSync(wrapper, `#!/bin/sh\nexport 'HERMES_INSTALL_ROOT'='${stampOnly}'\n`)
+    expect(runtime(wrapper)).toMatchObject({ path: stampOnly, version: "1.0.4 (stable #1, 3158e07)", source: "install-stamp", qualified: false })
   })
 
   test("actionable refusals: relative/missing/unrecognized target, wrong host, strict, invalid YAML, unrepresentable grants", () => {
@@ -138,6 +146,12 @@ describe("hprof render hermes", () => {
     fs.cpSync(dollar.skills, odd, { recursive: true })
     fs.writeFileSync(dollar.file, JSON.stringify({ ...dollar.manifest, sources: { authored: { root: odd, origin: "authored", owner: "user" } } }))
     expect(code(hprof("render", dollar.file, "dev", "hermes", "--target", dollar.hermes))).toBe("RENDER_UNREPRESENTABLE")
+    const archived = fresh()
+    const excluded = path.join(archived.root, ".curator_backups")
+    fs.cpSync(archived.skills, excluded, { recursive: true })
+    archived.manifest.sources.authored.root = excluded
+    fs.writeFileSync(archived.file, JSON.stringify(archived.manifest))
+    expect(code(hprof("render", archived.file, "dev", "hermes", "--target", archived.hermes))).toBe("RENDER_UNREPRESENTABLE")
   })
 })
 
@@ -159,6 +173,23 @@ const withCreateDir = () => {
 }
 
 describe("hprof render hermes: skills.create_dir tier", () => {
+  test("Windows root-relative config paths use the profile's drive", () => {
+    expect(anchorHermesPath("D:\\profiles\\test", "\\agent-skills", path.win32)).toBe("D:\\agent-skills")
+  })
+
+  test("an excluded component in the create_dir root prevents discovery", () => {
+    const w = withCreateDir()
+    const archive = path.join(w.hermes, ".archive")
+    fs.mkdirSync(archive)
+    fs.renameSync(path.join(w.hermes, "agent-skills"), path.join(archive, "agent-skills"))
+    const file = path.join(w.hermes, "config.yaml")
+    const config = parseYaml(fs.readFileSync(file, "utf8"))
+    config.skills.create_dir = ".archive/agent-skills"
+    fs.writeFileSync(file, stringifyYaml(config))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
+    expect(r.createDir).toMatchObject({ status: "scanned", count: 0 })
+  })
   test("a same-named skill in create_dir outranks an external grant; hermes-agent is never disableable", () => {
     const w = withCreateDir()
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
@@ -225,10 +256,15 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const file = path.join(w.hermes, "config.yaml")
     const config = parseYaml(fs.readFileSync(file, "utf8"))
     config.skills.create_dir = "redirect/.."
+    const external = path.join(w.root, "external-child")
+    fs.mkdirSync(external)
+    fs.symlinkSync(external, path.join(w.hermes, "external-redirect"), "dir")
+    config.skills.external_dirs.push("external-redirect/../skills/alpha")
     fs.writeFileSync(file, stringifyYaml(config))
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
     expect(r.createDir).toMatchObject({ dir: outside, status: "scanned", count: 1 })
+    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).not.toContain("external-redirect/../skills/alpha")
   })
 
   test.skipIf(process.platform !== "win32")("expands a Windows home-relative create_dir without reading environment references", () => {
@@ -363,7 +399,7 @@ const hermesSkip = (() => {
   try {
     const head = Bun.spawnSync(["git", "-C", hermesInstall, "rev-parse", "HEAD"])
     if (head.exitCode !== 0 || head.stdout.toString().trim() !== hermesRevision) return "Hermes source must be pinned to v1.0.4"
-    const status = Bun.spawnSync(["git", "-C", hermesInstall, "status", "--porcelain"])
+    const status = Bun.spawnSync(["git", "--no-optional-locks", "-C", hermesInstall, "status", "--porcelain"])
     if (status.exitCode !== 0 || status.stdout.toString().trim() !== "") return "Hermes v1.0.4 checkout has local changes"
   } catch {
     return "Cannot verify Hermes v1.0.4 source with git"

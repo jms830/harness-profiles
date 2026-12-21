@@ -130,8 +130,10 @@ has no binding fields (tested).
 ## Limits
 
 - The Hermes semantics are bounded to v1.0.4 source. Other versions are reported as `unqualified`.
-  A packaged install stamp takes precedence over package metadata. A source checkout with only a
-  `0.0.0` placeholder and no usable stamp reports an unknown version.
+  A packaged install stamp takes precedence over package metadata. Point `--runtime` at the stamp's
+  directory when the package stores it separately. Channel builds keep their stamped version
+  annotation. A source checkout with only a `0.0.0` placeholder and no usable stamp reports an unknown
+  version.
 - MCP selections are not rendered for Hermes or Orca in this slice, and the targets' MCP config is
   not inspected.
 - `platform_disabled` is reported per messaging platform. The CLI discovery context has none.

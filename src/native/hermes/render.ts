@@ -52,6 +52,8 @@ const EXCLUDED_DIRS = new Set([".git", ".github", ".hub", ".archive", ".curator_
 const SUPPORT_DIRS = new Set(["references", "templates", "assets", "scripts"])
 const WALK_LIMIT = 5000
 const ESSENTIAL_SKILL = "hermes-agent"
+const pathSeparators = process.platform === "win32" ? /[\\/]+/ : /\/+/
+const hasExcludedComponent = (directory: string) => directory.split(pathSeparators).some((name) => EXCLUDED_DIRS.has(name))
 
 // ---------------------------------------------------------------------------------------------
 // Facts (read-only inspection)
@@ -121,6 +123,7 @@ const isDir = (fs: FileSystem.FileSystem, p: string) =>
 
 /** Skills under a directory with Hermes' walk exclusions (symlinks followed, bounded, cycle-safe). */
 const walkSkills = Effect.fnUntraced(function*(root: string) {
+  if (hasExcludedComponent(root)) return []
   const fs = yield* FileSystem.FileSystem
   const found = new Map<string, DiscoveredSkill>()
   const stack = [{ dir: root, ancestors: [] as ReadonlyArray<string> }]
@@ -168,15 +171,22 @@ const expandHome = (value: string): string => {
     ? `${os.homedir()}${path.sep}${value.slice(2)}` : value
 }
 
+/** Anchor a root-relative Windows path to the profile's drive or UNC share. */
+export const anchorHermesPath = (home: string, entry: string, paths = path): string => {
+  const { root } = paths.parse(entry)
+  if (paths.sep === "\\" && (root === "\\" || root === "/")) {
+    return `${paths.parse(home).root}${entry.slice(root.length)}`
+  }
+  return paths.isAbsolute(entry) ? entry : `${home}${paths.sep}${entry}`
+}
+
 /** Resolve symlinks before parent segments, as Hermes does with Path.resolve(). */
-const resolveCreateDir = Effect.fnUntraced(function*(home: string, raw: string) {
+const resolveHermesPath = Effect.fnUntraced(function*(home: string, raw: string) {
   const fs = yield* FileSystem.FileSystem
-  const expanded = expandHome(raw)
-  const absolute = path.isAbsolute(expanded) ? expanded : `${home}${path.sep}${expanded}`
+  const absolute = anchorHermesPath(home, expandHome(raw))
   const { root } = path.parse(absolute)
-  const separators = windows ? /[\\/]+/ : /\/+/
   let directory = root
-  for (const part of absolute.slice(root.length).split(separators)) {
+  for (const part of absolute.slice(root.length).split(pathSeparators)) {
     if (part === "..") {
       const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory))
       directory = path.dirname(resolved)
@@ -234,13 +244,11 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       externalDirs.push({ raw, resolved: null, kind: "env-reference", names: [] })
       continue
     }
-    const expanded = expandHome(raw)
-    const absolute = path.isAbsolute(expanded) ? expanded : path.join(home, expanded)
-    if (!(yield* isDir(fs, absolute))) {
-      externalDirs.push({ raw, resolved: absolute, kind: "missing", names: [] })
+    const resolved = yield* resolveHermesPath(home, raw)
+    if (resolved === null || !(yield* isDir(fs, resolved))) {
+      externalDirs.push({ raw, resolved, kind: "missing", names: [] })
       continue
     }
-    const resolved = yield* fs.realPath(absolute).pipe(Effect.orElseSucceed(() => absolute))
     if (resolved === localReal) {
       externalDirs.push({ raw, resolved, kind: "local-skills-dir", names: [] })
       continue
@@ -265,7 +273,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   if (createRaw) {
     if (hasPathVariable(createRaw)) createDir = { raw: createRaw, resolved: null, status: "unresolved", skills: [] }
     else {
-      const real = yield* resolveCreateDir(home, createRaw)
+      const real = yield* resolveHermesPath(home, createRaw)
       if (real !== localReal) {
         createDir = real !== null && (yield* isDir(fs, real))
           ? { raw: createRaw, resolved: real, status: "scanned", skills: yield* walkSkills(real) }
@@ -293,12 +301,13 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
 })
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+const CHANNEL_SUFFIX = /^ \([a-z0-9._-]+ #\d+, [0-9a-f]{7,40}\)$/i
 const STAMP_UPDATE_MECHANISMS = new Set(["self", "app-installer", "electron-updater", "external", "microsoft-store"])
 
 const installedVersion = Effect.fnUntraced(function*(dir: string) {
   const fs = yield* FileSystem.FileSystem
   const file = path.join(dir, "install-stamp.json")
-  const info = yield* fs.lstat(file).pipe(Effect.orElseSucceed(() => null))
+  const info = yield* fs.stat(file).pipe(Effect.orElseSucceed(() => null))
   if (info?.type !== "File" || info.size > 65536n) return null
   const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
   let stamp: { commit?: string; updateMechanism?: string; baseVersion?: string; displayVersion?: string; payload?: string; source?: string; distance?: string | number; dirty?: boolean }
@@ -312,8 +321,12 @@ const installedVersion = Effect.fnUntraced(function*(dir: string) {
   // Hermes verifies a git stamp against the live checkout. The renderer
   // cannot attest that comparison without invoking Git.
   if (stamp.source === "git" && (yield* exists(fs, path.join(dir, ".git")))) return null
-  const version = stamp.displayVersion ?? stamp.baseVersion
-  if (typeof version !== "string" || !VERSION.test(version) || version === "0.0.0") return null
+  const base = stamp.baseVersion
+  const version = stamp.displayVersion ?? base
+  if (typeof version !== "string" || version === "0.0.0") return null
+  const knownChannel = typeof base === "string" && base !== "0.0.0" && VERSION.test(base)
+    && version.startsWith(base) && CHANNEL_SUFFIX.test(version.slice(base.length))
+  if (!VERSION.test(version) && !knownChannel) return null
   const distance = Number(stamp.distance ?? 0)
   if (!Number.isSafeInteger(distance) || distance < 0) return null
   if (stamp.dirty && version === stamp.baseVersion) return null
@@ -329,16 +342,22 @@ export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undef
   else {
     const real = yield* fs.realPath(runtime).pipe(Effect.orElseSucceed(() => runtime))
     candidates.push(path.resolve(path.dirname(real), "../.."))
-    // One hop through the installer's bash wrapper: `exec "<install>/venv/bin/hermes" "$@"`.
-    const text = yield* fs.readFileString(runtime).pipe(Effect.orElseSucceed(() => ""))
-    const target = /^exec "([^"]+\/venv\/bin\/hermes)"/m.exec(text.length < 4096 ? text : "")?.[1]
-    if (target) candidates.push(path.resolve(path.dirname(target), "../.."))
+    // Read only small wrappers. Accept literal paths without evaluating the script.
+    const info = yield* fs.stat(real).pipe(Effect.orElseSucceed(() => null))
+    if (info?.type === "File" && info.size <= 4096n) {
+      const text = yield* fs.readFileString(real).pipe(Effect.orElseSucceed(() => ""))
+      const installRoot = /^export ['"]?HERMES_INSTALL_ROOT['"]?=(?:"([^"\r\n$]+)"|'([^'\r\n]+)'|([^\s$"']+))[ \t]*$/m.exec(text)
+      const stampRoot = installRoot?.[1] ?? installRoot?.[2] ?? installRoot?.[3]
+      if (stampRoot && path.isAbsolute(stampRoot)) candidates.unshift(stampRoot)
+      const target = /^exec "([^"]+\/venv\/bin\/hermes)"/m.exec(text)?.[1]
+      if (target) candidates.push(path.resolve(path.dirname(target), "../.."))
+    }
   }
   for (const dir of candidates) {
+    const stamped = yield* installedVersion(dir)
+    if (stamped !== null) return { path: dir, version: stamped, source: "install-stamp" } satisfies RuntimeFacts
     const text = yield* fs.readFileString(path.join(dir, "pyproject.toml")).pipe(Effect.orElseSucceed(() => ""))
     if (/^name = "hermes-agent"$/m.test(text)) {
-      const stamped = yield* installedVersion(dir)
-      if (stamped !== null) return { path: dir, version: stamped, source: "install-stamp" } satisfies RuntimeFacts
       const metadata = /^version = "([^"]+)"$/m.exec(text)?.[1]
       const version = metadata && metadata !== "0.0.0" && VERSION.test(metadata) ? metadata : null
       return { path: dir, version, source: "package-metadata" } satisfies RuntimeFacts
@@ -406,6 +425,9 @@ export const renderHermes = (input: {
 }): HermesRender | RenderError => {
   const { facts, granted } = input
   for (const skill of granted) {
+    if (hasExcludedComponent(skill.path)) {
+      return renderError("RENDER_UNREPRESENTABLE", `skill ${skill.id}: canonical path is inside a directory excluded by Hermes`)
+    }
     if (hasPathVariable(skill.path) || skill.path.startsWith("~")) {
       return renderError("RENDER_UNREPRESENTABLE", `skill ${skill.id}: canonical path would be rewritten by Hermes ~/\${VAR} expansion`)
     }
