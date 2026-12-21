@@ -157,11 +157,23 @@ describe("hprof render hermes", () => {
     expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "0"])
   })
 
-  test("an explicit YAML 1.2 directive retains decimal integer resolution", () => {
-    const w = fresh()
-    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "%YAML 1.2\n---\nskills:\n  external_dirs: [010]\n")
+  test("explicit YAML 1.2 does not guess which loader resolves a legacy octal", () => {
+    const w = fresh({ granted: ["8"] })
+    const bundle = path.join(w.skills, "8")
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "8"\ndescription: fixture\n---\n')
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), "%YAML 1.2\n---\nskills:\n  external_dirs: [010]\n  disabled: [010]\n")
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.externalDirs.remove).toMatchObject([{ raw: "10", kind: "missing" }])
+    expect(r.diff.externalDirs.remove).toEqual([{ raw: "010", kind: "unresolved", possiblePaths: ["8", "10"], names: [] }])
+    expect(r.negativeControls[0].finding).toContain("exposure is unknown")
+    expect(r.grants[0]).toMatchObject({ name: "8", afterApply: "unresolved-disabled" })
+  })
+
+  test("bare zero-led sexagesimal paths stay literal but decimal forms remain floats", () => {
+    const w = fresh()
+    fs.writeFileSync(path.join(w.hermes, "config.yaml"), 'skills:\n  external_dirs: [0:10, 0:10.0, !!float "nan"]\n')
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["0:10", "10.0", "nan"])
   })
 
   test("invalid octal spellings remain literal mount paths and skill names", () => {

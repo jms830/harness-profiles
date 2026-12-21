@@ -77,6 +77,8 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
         const value = source.trim()
         const native = nativeFloats.find((tag) => tag.test?.test(value))
         if (native) return wrapFloat(native.resolve(value, onError, options))
+        if (/^[-+]?nan$/i.test(value)) return new HermesFloat(NaN)
+        if (/^[-+]?inf(?:inity)?$/i.test(value)) return new HermesFloat(value.startsWith("-") ? -Infinity : Infinity)
         if (/^[-+]?\d[\d_]*$/.test(value)) return new HermesFloat(Number(value.replaceAll("_", "")))
         if (yaml11 && /^[-+]?\d[\d_]*(?::\d[\d_]*)+$/.test(value)) {
           const parts = value.replace(/^[+-]|_/g, "").split(":")
@@ -96,6 +98,7 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
         // such as 08 as strings instead of reinterpreting them as decimal.
         if (yaml11 && typeof tag !== "string" && tag.collection === undefined && tag.tag === YAML_INT_TAG) {
           if (tag.format === undefined) return { ...tag, test: /^[-+]?(?:0|[1-9][0-9_]*)$/ }
+          if (tag.format === "TIME") return { ...tag, test: /^[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+$/ }
           if (tag.format === "OCT") {
             return { ...tag, resolve: ((source, onError, options) => /^[-+]?0_+$/.test(source)
               ? 0n : tag.resolve(source, onError, options)) satisfies ScalarTag["resolve"] }
@@ -129,6 +132,7 @@ export interface ExternalDirFact {
   readonly resolved: string | null
   readonly kind: ExternalDirKind
   readonly incomplete?: boolean
+  readonly possiblePaths?: ReadonlyArray<string>
   /** Skill names found (single-skill: one; store: all found, bounded). */
   readonly names: ReadonlyArray<string>
 }
@@ -153,7 +157,9 @@ export interface HermesTargetFacts {
   readonly configPresent: boolean
   readonly externalDirs: ReadonlyArray<ExternalDirFact>
   readonly disabled: ReadonlyArray<string>
+  readonly unresolvedDisabled: ReadonlyArray<string>
   readonly platformDisabled: Readonly<Record<string, ReadonlyArray<string>>>
+  readonly unresolvedPlatformDisabled: Readonly<Record<string, ReadonlyArray<string>>>
   /** Other `skills.*` keys: booleans/numbers shown, anything else omitted. */
   readonly otherSkillKeys: ReadonlyArray<{ readonly key: string; readonly value: boolean | number | "<omitted>" }>
   /** Top-level config keys besides `skills`: names only, values never read into the output. */
@@ -171,6 +177,10 @@ class HermesTimestamp {
   constructor(readonly source: string) {}
 }
 
+class HermesAmbiguousOctal {
+  constructor(readonly source: string, readonly possibleValues: ReadonlyArray<string>) {}
+}
+
 const parseHermesYaml = (text: string): unknown => {
   const document = parseDocument(text, HERMES_YAML_OPTIONS)
   if (document.errors.length > 0 || document.warnings.some((warning) => warning.code === "TAG_RESOLVE_FAILED")) {
@@ -181,7 +191,14 @@ const parseHermesYaml = (text: string): unknown => {
   visit(document, {
     Scalar(_, node) {
       const source = node.source
-      if (!(node.value instanceof Date) || source === undefined) return
+      if (source === undefined) return
+      // The native C and pure loaders can disagree about legacy octal
+      // integers even with an explicit YAML 1.2 directive.
+      if (document.directives?.yaml.version === "1.2" && typeof node.value === "bigint" && /^[-+]?0[0-7]+$/.test(source)) {
+        const octal = BigInt(`0o${source.replace(/^[-+]/, "")}`) * (source.startsWith("-") ? -1n : 1n)
+        if (octal !== node.value) node.value = new HermesAmbiguousOctal(source, [String(octal), String(node.value)])
+      }
+      if (!(node.value instanceof Date)) return
       // The YAML package also accepts unpadded bare dates that Hermes's
       // implicit timestamp resolver leaves as text.
       const unpaddedDate = node.tag === undefined && source.length < 10 && /^\d{4}-\d{1,2}-\d{1,2}$/.test(source)
@@ -454,6 +471,8 @@ const configList = (value: unknown): ReadonlyArray<unknown> => {
   })
 }
 const names = (value: unknown): Array<string> => configList(value).filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean)
+const unresolvedNames = (value: unknown): Array<string> =>
+  Array.isArray(value) ? value.flatMap((entry) => entry instanceof HermesAmbiguousOctal ? entry.possibleValues : []) : []
 
 /** Read-only inspection of an explicit Hermes profile directory. */
 export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
@@ -488,6 +507,10 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
 
   const externalDirs: Array<ExternalDirFact> = []
   for (const entry of configList(skillsCfg.external_dirs)) {
+    if (entry instanceof HermesAmbiguousOctal) {
+      externalDirs.push({ raw: entry.source, resolved: null, kind: "unresolved", possiblePaths: entry.possibleValues, names: [] })
+      continue
+    }
     if (typeof entry !== "string") {
       externalDirs.push({ raw: "<non-string>", resolved: null, kind: "not-a-string", names: [] })
       continue
@@ -513,9 +536,13 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   }
 
   const platformDisabled: Record<string, ReadonlyArray<string>> = {}
+  const unresolvedPlatformDisabled: Record<string, ReadonlyArray<string>> = {}
   const pd = skillsCfg.platform_disabled
   if (pd && typeof pd === "object" && !Array.isArray(pd)) {
-    for (const [platform, list] of Object.entries(pd as Record<string, unknown>)) platformDisabled[safeKey(platform)] = names(list)
+    for (const [platform, list] of Object.entries(pd as Record<string, unknown>)) {
+      platformDisabled[safeKey(platform)] = names(list)
+      unresolvedPlatformDisabled[safeKey(platform)] = unresolvedNames(list)
+    }
   }
   const otherSkillKeys = Object.entries(skillsCfg)
     .filter(([key]) => !["external_dirs", "disabled", "platform_disabled", "create_dir"].includes(key))
@@ -555,7 +582,9 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     configPresent,
     externalDirs,
     disabled: names(skillsCfg.disabled),
+    unresolvedDisabled: unresolvedNames(skillsCfg.disabled),
     platformDisabled,
+    unresolvedPlatformDisabled,
     otherSkillKeys,
     otherTopLevelKeys: Object.keys(config).filter((k) => k !== "skills").map(safeKey).sort(),
     localSkills: localScan.skills,
@@ -643,7 +672,7 @@ export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undef
 // Render + diff (pure)
 // ---------------------------------------------------------------------------------------------
 
-export type GrantEffect = "listed" | "shadowed-by-local" | "shadowed-by-create-dir" | "unresolved-local" | "unresolved-create-dir" | "disabled" | "disabled-on-platform"
+export type GrantEffect = "listed" | "shadowed-by-local" | "shadowed-by-create-dir" | "unresolved-local" | "unresolved-create-dir" | "unresolved-disabled" | "disabled" | "disabled-on-platform"
 
 export interface HermesRender {
   readonly harness: "hermes"
@@ -666,7 +695,7 @@ export interface HermesRender {
   readonly diff: {
     readonly externalDirs: {
       readonly add: ReadonlyArray<string>
-      readonly remove: ReadonlyArray<Pick<ExternalDirFact, "raw" | "kind" | "names" | "incomplete">>
+      readonly remove: ReadonlyArray<Pick<ExternalDirFact, "raw" | "kind" | "names" | "incomplete" | "possiblePaths">>
       readonly keep: ReadonlyArray<string>
     }
     readonly changed: boolean
@@ -712,18 +741,24 @@ export const renderHermes = (input: {
   const current = new Set(facts.externalDirs.flatMap((d) => (d.resolved !== null ? [d.resolved] : [])))
   const createSkills = facts.createDir?.skills ?? []
   const disabled = new Set(facts.disabled)
+  const unresolvedDisabled = new Set(facts.unresolvedDisabled)
   const grants = [...granted].sort((a, b) => a.id.localeCompare(b.id)).map((skill) => {
     // Hermes's catalog exempts its operating manual. skill_view checks the
     // configured disable lists separately when opening the skill.
     const essential = skill.name === ESSENTIAL_SKILL
     const globallyDisabled = disabled.has(skill.name)
     const platforms = Object.entries(facts.platformDisabled).filter(([, list]) => list.includes(skill.name)).map(([p]) => p).sort()
+    const unresolvedPlatforms = Object.entries(facts.unresolvedPlatformDisabled)
+      .filter(([platform, list]) => !platforms.includes(platform) && list.includes(skill.name))
+      .map(([platform]) => platform).sort()
     const claims = (copy: DiscoveredSkill) => copy.aliases.includes(skill.name)
     const localClaims = facts.localSkills.filter(claims)
     const createClaims = localClaims.length === 0 ? createSkills.filter(claims) : []
     const differentBundle = (copy: DiscoveredSkill) => copy.path !== skill.path
     const afterApply: GrantEffect = !essential && globallyDisabled
       ? "disabled"
+      : !essential && unresolvedDisabled.has(skill.name)
+      ? "unresolved-disabled"
       : localClaims.some(differentBundle)
       ? "shadowed-by-local"
       : facts.localScanIncomplete
@@ -743,6 +778,8 @@ export const renderHermes = (input: {
       ? "the local skills scan was incomplete, so a local shadow cannot be ruled out"
       : afterApply === "unresolved-create-dir"
       ? "skills.create_dir could not be fully inspected, so a higher-tier shadow cannot be ruled out"
+      : afterApply === "unresolved-disabled"
+      ? "the native YAML loader determines whether skills.disabled hides this skill"
       : afterApply === "disabled"
       ? `skills.disabled hides ${skill.name}`
       : undefined
@@ -754,7 +791,10 @@ export const renderHermes = (input: {
         ? `skills.platform_disabled prevents skill_view from opening ${skill.name} on ${platforms.join(", ")}`
         : `skills.platform_disabled hides ${skill.name} on ${platforms.join(", ")} (only when Hermes runs on that platform)`
       : undefined
-    const detail = [effectDetail, loadDetail, platformDetail].filter(Boolean).join(". ")
+    const unresolvedPlatformDetail = unresolvedPlatforms.length > 0
+      ? `the native YAML loader determines whether skills.platform_disabled restricts ${skill.name} on ${unresolvedPlatforms.join(", ")}`
+      : undefined
+    const detail = [effectDetail, loadDetail, platformDetail, unresolvedPlatformDetail].filter(Boolean).join(". ")
     return {
       id: skill.id, name: skill.name, path: skill.path, mountedNow: current.has(skill.path), afterApply,
       ...(platforms.length > 0 ? { disabledOnPlatforms: platforms } : {}),
@@ -764,7 +804,9 @@ export const renderHermes = (input: {
   const desiredSet = new Set(desired)
   const remove = facts.externalDirs
     .filter((d) => d.resolved === null || !desiredSet.has(d.resolved))
-    .map(({ raw, kind, names, incomplete }) => ({ raw, kind, names, ...(incomplete ? { incomplete: true } : {}) }))
+    .map(({ raw, kind, names, incomplete, possiblePaths }) => ({
+      raw, kind, names, ...(incomplete ? { incomplete: true } : {}), ...(possiblePaths ? { possiblePaths } : {})
+    }))
   const keep = desired.filter((p) => current.has(p))
   const add = desired.filter((p) => !current.has(p))
   const proposedMounts = granted.filter((skill) => !current.has(skill.path)).map((skill) => skill.exposure)
@@ -776,7 +818,9 @@ export const renderHermes = (input: {
       : d.kind === "env-reference"
       ? [{ raw: d.raw, finding: "environment reference not evaluated; its exposure is unknown" }]
       : d.kind === "unresolved"
-      ? [{ raw: d.raw, finding: "path could not be resolved; its exposure is unknown" }]
+      ? [{ raw: d.raw, finding: d.possiblePaths
+        ? "the native YAML loader determines the path; its exposure is unknown"
+        : "path could not be resolved; its exposure is unknown" }]
       : []
   )
   const shadows = grants.filter((g) => g.afterApply === "shadowed-by-local").map((g) => g.name)
