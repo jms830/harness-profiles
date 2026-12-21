@@ -66,18 +66,19 @@ Forwarding allowlist: `--model`, `--thinking`, `--mode`, `--session-id` (valued)
 
 So hprof passes exactly one `--append-system-prompt`, and the inventory refuses a forwarded one with a reason. hprof writes the file with the generation before the spawn, so the missing-path case is not reachable from a launch. `--system-prompt` stays outside the forwarding allowlist as before; the last row says it could be passed without losing the profile prompt, which this change does not do. Not measured: versions before 19.6.1, and where the appended text sits relative to OMP's default prompt and context files.
 
-**Fixed session id.** `--session-id <lowercase UUID>` is forwarded unchanged. Measured on OMP **19.6.1**, linux-x64, 2026-12-15, with `omp -p --no-skills --session-id <id> "<question>"` in an empty directory (one model request per case):
+**Fixed session IDs.** For OMP 19.4.2 and later, forward one `--session-id <lowercase UUID>`
+to start or resume a named session for the current hprof profile and canonical
+working directory. hprof supplies OMP's explicit working directory and local
+session directory so OMP's automatic lookup cannot reopen a session from another
+project. Unknown and older versions refuse the option before creating the session
+directory. Ordinary launches continue to use OMP's own session location.
 
-| Case | Result |
-| --- | --- |
-| new id, "remember the word" | exit 0; a session is stored under the id |
-| same id again, "which word" | the word: the session is reopened with its history |
-| same id again with an `--append-system-prompt` file | the word and the file's marker: the launch-time prompt applies to a reopened session |
-| new id with `--skills=ponytail`, then the same id with `--skills=tdd`, each asked for its skill names | `ponytail`, then `tdd`: the launch-time skill filter applies to a reopened session |
-| `not-a-uuid`, or an uppercase UUID | exit 1, "is not a lowercase UUID" |
-| a new id together with `--no-session` | exit 0 |
-
-So a reopened session runs under the profile as it is at that launch, not as it was when the session started; its earlier turns stay in its history. hprof neither creates nor checks the id. Not measured: a reopened session's by-name skill loading, and `--resume`/`--continue`, which stay refused.
+Named sessions live under the profile's private native root in
+`omp-sessions/<working-directory digest>`. The path persists across generations
+and `hprof remove`. This does not import existing ordinary OMP sessions. For new
+and reopened named sessions, hprof applies the current profile's grant filter and
+prompt. `--no-session` keeps a run ephemeral. Forwarded `--cwd`, `--session-dir`,
+`--resume`, and `--continue` are refused.
 
 ## Tests at this commit
 

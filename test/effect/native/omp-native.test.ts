@@ -133,3 +133,81 @@ describe.skipIf(!available)("hprof run: OMP 19.4.1 ordinary context with the nat
     expect(mcp.stderr).toContain("OMP_MCP_UNSUPPORTED")
   }, 120_000)
 })
+
+describe("hprof run: scoped OMP session IDs", () => {
+  const sessionId = "12345678-1234-4234-abcd-123456789abc"
+  const setup = (version: string) => {
+    const w = world()
+    const manifest = JSON.parse(fs.readFileSync(w.file, "utf8"))
+    const shim = path.join(w.root, "omp-session-fixture.mjs")
+    write(shim, `
+      import { existsSync, writeFileSync } from "node:fs"
+      import { join } from "node:path"
+      const args = process.argv.slice(2)
+      if (args.includes("--version")) console.log(${JSON.stringify(version)})
+      else {
+        const separator = args.indexOf("--")
+        const options = separator < 0 ? args : args.slice(0, separator)
+        const take = (flag) => options.includes(flag) ? options[options.indexOf(flag) + 1] : null
+        const scope = take("--session-dir")
+        const id = take("--session-id")
+        const record = scope && id ? join(scope, id + ".json") : null
+        const resumed = record !== null && existsSync(record)
+        if (record !== null && !resumed) writeFileSync(record, process.cwd())
+        console.log(JSON.stringify({ cwd: process.cwd(), explicitCwd: take("--cwd"), scope, id, resumed }))
+      }
+    `)
+    manifest.base = []
+    manifest.targets.omp = { executable: process.execPath, prefixArgs: [shim], env: [] }
+    write(w.file, JSON.stringify(manifest))
+    const runCli = (...native: string[]) => Bun.spawnSync(
+      [process.execPath, main, "run", w.file, "dev", "omp", "degraded", "--", ...native],
+      { cwd: w.root, env: w.env, stdout: "pipe", stderr: "pipe" }
+    )
+    const runJson = (...native: string[]) => {
+      const result = runCli(...native)
+      expect(result.exitCode).toBe(0)
+      return JSON.parse(result.stdout.toString())
+    }
+    return { ...w, manifest, runCli, runJson }
+  }
+
+  test("same-directory sessions reopen after remove, and a different directory starts fresh", () => {
+    const w = setup("19.4.2")
+    const first = w.runJson("--session-id", sessionId)
+    expect(first).toMatchObject({ cwd: w.manifest.profiles.dev.cwd, explicitCwd: w.manifest.profiles.dev.cwd, id: sessionId, resumed: false })
+    expect(first.scope).toContain(path.join("native", "omp-sessions"))
+    const removed = Bun.spawnSync([process.execPath, main, "remove", w.file, "dev", "omp"], { cwd: w.root, env: w.env, stdout: "pipe", stderr: "pipe" })
+    expect(removed.exitCode).toBe(0)
+    expect(w.runJson("--session-id", sessionId)).toMatchObject({ scope: first.scope, resumed: true })
+    const other = path.join(w.root, "another-project")
+    fs.mkdirSync(other)
+    w.manifest.profiles.dev.cwd = other
+    write(w.file, JSON.stringify(w.manifest))
+    const next = w.runJson("--session-id", sessionId)
+    expect(next).toMatchObject({ cwd: other, explicitCwd: other, id: sessionId, resumed: false })
+    expect(next.scope).not.toBe(first.scope)
+  })
+
+  test("known older and unknown OMP refuse named sessions before applying a view", () => {
+    for (const version of ["19.4.1", "unknown"]) {
+      const w = setup(version)
+      const attempted = w.runCli("--session-id", sessionId)
+      expect(attempted.exitCode).not.toBe(0)
+      expect(attempted.stderr.toString()).toContain("--session-id requires OMP 19.4.2 or later")
+      expect(fs.existsSync(path.join(w.root, "state"))).toBe(false)
+      expect(w.runJson("--", "--session-id", sessionId)).toMatchObject({ id: null, scope: null })
+    }
+  })
+
+  test("ambiguous and malformed session selectors are rejected without creating a view", () => {
+    const w = setup("19.6.1")
+    for (const args of [
+      ["--session-id", "invalid"],
+      ["--session-id", sessionId, "--session-id", sessionId],
+      ["--session-id", sessionId, "--session-dir", w.root],
+      ["--session-id", sessionId, "--cwd", w.root]
+    ]) expect(w.runCli(...args).exitCode).not.toBe(0)
+    expect(fs.existsSync(path.join(w.root, "state"))).toBe(false)
+  })
+})
