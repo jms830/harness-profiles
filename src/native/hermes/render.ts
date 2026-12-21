@@ -61,39 +61,60 @@ const YAML_FLOAT_TAG = "tag:yaml.org,2002:float"
 const YAML_INT_TAG = "tag:yaml.org,2002:int"
 const YAML_TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"
 const REJECTED_NUMERIC_TAG = Symbol("rejected Hermes numeric tag")
+
+const decimalInteger = (source: string): bigint => {
+  const value = source.trim()
+  if (!/^[+-]?\d+$/.test(value)) throw new Error("invalid Hermes integer")
+  return BigInt(value)
+}
+
 /** Numeric constructors for the YAML 1.1/1.2 modes of Hermes's pinned ruamel loader. */
 const hermesInteger = (source: string, yaml11: boolean): bigint => {
-  const negative = source.startsWith("-")
-  const value = source.replace(/^[+-]|_/g, "")
+  const cleaned = source.replaceAll("_", "")
+  const negative = cleaned.startsWith("-")
+  const value = cleaned.replace(/^[+-]/, "")
   let magnitude: bigint
   if (/^0[box]/.test(value)) {
-    magnitude = BigInt(value)
-  } else if (yaml11 && /^0\d*$/.test(value)) {
-    magnitude = BigInt(`0o${value}`)
-  } else if (yaml11 && /^\d+(?::\d+)+$/.test(value)) {
-    magnitude = value.split(":").reduce((total, part) => total * 60n + BigInt(part), 0n)
+    magnitude = BigInt(value.trimEnd())
+  } else if (yaml11 && value.startsWith("0")) {
+    // A leading zero selects octal before the sexagesimal branch.
+    magnitude = BigInt(`0o${value.trimEnd()}`)
+  } else if (yaml11 && value.includes(":")) {
+    magnitude = value.split(":").reduce((total, part) => total * 60n + decimalInteger(part), 0n)
   } else {
-    if (!/^[+-]?\d+$/.test(value.trim())) throw new Error("invalid Hermes integer")
-    magnitude = BigInt(value.trim())
+    magnitude = decimalInteger(value)
   }
   return negative ? -magnitude : magnitude
 }
 
-const hermesFloat = (source: string, yaml11: boolean): HermesFloat => {
-  const value = source.trim().replaceAll("_", "").toLowerCase()
-  if (/^[-+]?\.?nan$/.test(value)) return new HermesFloat(NaN)
-  if (/^[-+]?(?:\.inf|inf(?:inity)?)$/.test(value)) return new HermesFloat(value.startsWith("-") ? -Infinity : Infinity)
-  if (yaml11 && /^[-+]?\d+(?::\d+)+(?:\.\d*)?$/.test(value)) {
-    const parts = value.replace(/^[-+]/, "").split(":")
-    const magnitude = parts.reduce((total, part) => total * 60 + Number(part), 0)
-    return new HermesFloat(value.startsWith("-") ? -magnitude : magnitude)
-  }
+const decimalFloat = (source: string): number => {
+  const value = source.trim()
+  if (/^[-+]?nan$/.test(value)) return NaN
+  if (/^[-+]?inf(?:inity)?$/.test(value)) return value.startsWith("-") ? -Infinity : Infinity
   if (!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/.test(value)) throw new Error("invalid Hermes float")
-  return new HermesFloat(Number(value))
+  return Number(value)
 }
 
-const explicitNumericTag = (tag: ScalarTag): ScalarTag => ({
-  ...tag, default: false,
+const hermesFloat = (source: string, yaml11: boolean): HermesFloat => {
+  const cleaned = source.replaceAll("_", "").toLowerCase()
+  const sign = cleaned.startsWith("-") ? -1 : 1
+  const value = cleaned.replace(/^[+-]/, "")
+  if (value === ".nan") return new HermesFloat(NaN)
+  if (value === ".inf") return new HermesFloat(sign * Infinity)
+  if (yaml11 && value.includes(":")) {
+    let total = 0
+    let scale = 1
+    for (const part of value.split(":").reverse()) {
+      total += decimalFloat(part) * scale
+      scale *= 60
+    }
+    return new HermesFloat(sign * total)
+  }
+  return new HermesFloat(sign * decimalFloat(value))
+}
+
+const numericTag = (tag: ScalarTag): ScalarTag => ({
+  ...tag,
   resolve(source, onError, options) {
     try {
       return tag.resolve(source, onError, options)
@@ -108,20 +129,20 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
   version: "1.1", logLevel: "silent", merge: true,
   customTags: (tags) => {
     const yaml11 = tags.some((tag) => typeof tag !== "string" && tag.tag === YAML_INT_TAG && tag.format === "TIME")
-    const integer: ScalarTag = {
+    const integer = numericTag({
       tag: YAML_INT_TAG, default: true,
       test: yaml11
-        ? /^[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|0[0-7_]*|[1-9][\d_]*(?::[0-5]?\d)*)$/
-        : /^(?:[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|0o[0-7_]+|\d[\d_]*)|[-+]_+\d[\d_]*)$/,
+        ? /^(?=[-+\d])[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|[0-7_]+|[1-9][\d_]*(?::[0-5]?\d)*)$/
+        : /^(?=[-+\d])[-+]?(?:0b[01_]+|0x[\da-fA-F_]+|0o[0-7_]+|[\d_]+)$/,
       resolve: (source) => hermesInteger(source, yaml11)
-    }
-    const float: ScalarTag = {
+    })
+    const float = numericTag({
       tag: YAML_FLOAT_TAG, default: true,
       test: yaml11
         ? /^(?:[-+]?\d[\d_]*\.[\d_]*(?:[eE][-+]?\d+)?|[-+]?\d[\d_]*[eE][-+]?\d+|\.[\d_]+(?:[eE][-+]\d+)?|[-+]?\d[\d_]*(?::[0-5]?\d)+\.[\d_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/
         : /^(?:[-+]?\d[\d_]*\.[\d_]*(?:[eE][-+]?\d+)?|[-+]?\d[\d_]*[eE][-+]?\d+|[-+]?\.[\d_]+(?:[eE][-+]\d+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/,
       resolve: (source) => hermesFloat(source, yaml11)
-    }
+    })
     // Explicit tags use the constructors even when the scalar wouldn't
     // select the tag implicitly (for example, !!float " 1 ").
     const boolean: ScalarTag = {
@@ -135,11 +156,12 @@ const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
     const timestamp: ScalarTag = {
       tag: YAML_TIMESTAMP_TAG, default: true,
       test: /^(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d*)?(?:[ \t]*(?:Z|[+-]\d{1,2}(?::\d{2})?))?)$/,
-      resolve: (source) => new HermesTimestamp(hermesTimestampText(source))
+      // The native constructor accepts one terminal LF, including block scalars.
+      resolve: (source) => new HermesTimestamp(hermesTimestampText(source.replace(/\n$/, "")))
     }
     return [
       ...tags.filter((tag) => typeof tag === "string" || ![YAML_INT_TAG, YAML_FLOAT_TAG, YAML_TIMESTAMP_TAG].includes(tag.tag)),
-      integer, float, explicitNumericTag(integer), explicitNumericTag(float), boolean, timestamp, { ...timestamp, default: false }
+      integer, float, { ...integer, default: false }, { ...float, default: false }, boolean, timestamp, { ...timestamp, default: false }
     ]
   }
 }
@@ -226,8 +248,7 @@ const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown
       const value = node.value
       // With an explicit YAML 1.2 directive Hermes's pure loader follows the
       // directive, while its C loader can still resolve values as 1.1.
-      const parent = ancestors.at(-1)
-      if (!compare || (parent && "key" in parent && parent.key === node)) {
+      if (!compare) {
         if (value === REJECTED_NUMERIC_TAG) throw new Error("invalid Hermes numeric tag")
         return
       }
@@ -243,6 +264,12 @@ const parseHermesYaml = (text: string, compareLoaders = false): { value: unknown
       if (value === REJECTED_NUMERIC_TAG || alternate === REJECTED_NUMERIC_TAG) {
         if (value === alternate) throw new Error("invalid Hermes numeric tag")
         configMayRecover = true
+      }
+      const parent = ancestors.at(-1)
+      if (parent && "key" in parent && parent.key === node) {
+        // Preserve a usable key for the diagnostic view of the file.
+        if (value === REJECTED_NUMERIC_TAG) node.value = alternate
+        return
       }
       if (!Object.is(alternate, value) && (typeof alternate !== typeof value || hermesScalarText(alternate) !== hermesScalarText(value))) {
         node.value = new HermesLoaderDependent(source, [alternate, value])

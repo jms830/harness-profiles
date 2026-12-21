@@ -22,6 +22,11 @@ const json = (r: ReturnType<typeof hprof>) => {
   expect(r.status).toBe(0)
   return JSON.parse(r.stdout)
 }
+const code = (r: ReturnType<typeof hprof>) => {
+  expect(r.status).toBe(1)
+  expect(r.stdout).toBe("")
+  return /error\[([A-Z_]+)\]/.exec(r.stderr)?.[1]
+}
 const noSecrets = (text: string) => {
   for (const secret of SECRETS) expect(text).not.toContain(secret)
 }
@@ -107,6 +112,11 @@ describe("hprof render hermes", () => {
       const distinct = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
       expect(distinct.grants[0]).toMatchObject({ name: date, mountedNow: false, afterApply: "listed" })
       expect(distinct.diff.externalDirs.remove).toMatchObject([{ raw: `${date} 00:00:00+00:00`, kind: "missing" }])
+
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `${directive}skills:\n  external_dirs:\n    - !!timestamp |\n      ${date}\n    - !!timestamp ${JSON.stringify(timestamp + "\n")}\n`)
+      const tagged = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(tagged.grants[0]).toMatchObject({ name: date, mountedNow: true, afterApply: "listed" })
+      expect(tagged.diff.externalDirs.remove).toEqual(distinct.diff.externalDirs.remove)
     }
   })
 
@@ -155,9 +165,11 @@ describe("hprof render hermes", () => {
   test("explicit YAML 1.1 floats handle spaces and sexagesimal integers", () => {
     const w = fresh()
     const config = path.join(w.hermes, "config.yaml")
-    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", !!float ".iNf", !!int " 010 ", 0_]\n')
+    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!float " 1 ", !!float "1:20", !!float "1:20e-1", !!float ".iNf", !!int " 010 ", 0_]\n')
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
-    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "inf", "10", "0"])
+    expect(r.diff.externalDirs.remove.map((entry: { raw: string }) => entry.raw)).toEqual(["1.0", "80.0", "62.0", "inf", "10", "0"])
+    fs.writeFileSync(config, 'skills:\n  external_dirs: [!!int "0:10"]\n')
+    expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
   })
 
   test("explicit YAML 1.2 does not guess which loader resolves a legacy octal", () => {
@@ -175,12 +187,13 @@ describe("hprof render hermes", () => {
       ['!!int "010"', "010", ["8", "10"], "8"],
       ["+_89", "+_89", ["+_89", "89"], "89"]
     ] as const) {
-      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${source}, 0b10, !!bool off]\n  disabled: [${source}]\n  create_dir: !!bool off\n`)
+      fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${source}, 0b10, +_17, !!bool off]\n  disabled: [${source}]\n  create_dir: !!bool off\n`)
       const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
       expect(r.createDir).toBeNull()
       expect(r.diff.externalDirs.remove).toEqual([
         { raw, kind: "unresolved", possiblePaths, names: [] },
         { raw: "2", kind: "missing", names: [] },
+        { raw: "17", kind: "missing", names: [] },
         { raw: "False", kind: "missing", names: [] }
       ])
       expect(r.negativeControls[0].finding).toContain("exposure is unknown")
@@ -212,7 +225,9 @@ describe("hprof render hermes", () => {
     fs.writeFileSync(w.file, JSON.stringify(w.manifest))
     for (const [tag, raw, possiblePath] of [
       ["!!int 08", "08", "8"],
+      ['!!int "08 "', "08 ", "8"],
       ["!!int 1:20", "1:20", "80"],
+      ['!!float "1: 20"', "1: 20", "80.0"],
       ['!!float "1:20"', "1:20", "80.0"]
     ] as const) {
       fs.writeFileSync(path.join(w.hermes, "config.yaml"), `%YAML 1.2\n---\nskills:\n  external_dirs: [${tag}, alpha]\n  disabled: [${tag}, alpha]\n`)
@@ -224,6 +239,19 @@ describe("hprof render hermes", () => {
         { name: "8", mountedNow: null, afterApply: "unresolved-config" },
         { name: "alpha", mountedNow: null, afterApply: "unresolved-config" }
       ])
+      expect(hprof(...args, "--diff").stdout).toContain("semantic): unresolved")
+    }
+  })
+
+  test("loader rejection of a mapping key also leaves the current config unresolved", () => {
+    const w = fresh({ granted: ["alpha"] })
+    const config = path.join(w.hermes, "config.yaml")
+    for (const tag of ['!!int "08"', '!!int "1:20"']) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\n${tag}: fixture\nskills:\n  external_dirs: [${JSON.stringify(path.join(w.skills, "alpha"))}]\n`)
+      const args = ["render", w.file, "dev", "hermes", "--target", w.hermes]
+      const r = json(hprof(...args, "--json"))
+      expect(r.grants[0]).toMatchObject({ mountedNow: null, afterApply: "unresolved-config" })
+      expect(r.diff.changed).toBeNull()
       expect(hprof(...args, "--diff").stdout).toContain("semantic): unresolved")
     }
   })
@@ -341,11 +369,6 @@ describe("hprof render hermes", () => {
 
   test("actionable refusals: relative/missing/unrecognized target, wrong host, strict, invalid YAML, unrepresentable grants", () => {
     const w = fresh()
-    const code = (r: ReturnType<typeof hprof>) => {
-      expect(r.status).toBe(1)
-      expect(r.stdout).toBe("")
-      return /error\[([A-Z_]+)\]/.exec(r.stderr)?.[1]
-    }
     expect(code(hprof("render", w.file, "dev", "hermes", "--target", "relative/profile"))).toBe("RENDER_TARGET_NOT_ABSOLUTE")
     expect(code(hprof("render", w.file, "dev", "hermes", "--target", path.join(w.root, "nope")))).toBe("RENDER_TARGET_MISSING")
     fs.mkdirSync(path.join(w.root, "empty"))
