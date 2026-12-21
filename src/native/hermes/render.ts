@@ -50,6 +50,7 @@ import {
 
 export const HERMES_QUALIFIED_VERSION = "1.0.4"
 const HERMES_QUALIFIED_COMMIT = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
+const HERMES_YAML_OPTIONS = { version: "1.1", logLevel: "silent", merge: true } as const
 const EXCLUDED_DIRS = new Set([".git", ".github", ".hub", ".archive", ".curator_backups", ".locks", ".hermes-dist", ".venv", "venv", "node_modules", "site-packages", "__pycache__", ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache"])
 const SUPPORT_DIRS = new Set(["references", "templates", "assets", "scripts"])
 const WALK_LIMIT = 5000
@@ -112,7 +113,7 @@ const nativeName = (body: string, folder: string): string | null => {
   if (!closing) return folder
   const yaml = rest.slice(0, closing.index)
   try {
-    const document = parseDocument(yaml, { logLevel: "silent", merge: true })
+    const document = parseDocument(yaml, HERMES_YAML_OPTIONS)
     if (document.errors.length > 0) throw new Error("invalid skill frontmatter")
     const front: unknown = document.toJS()
     if (front === null || typeof front !== "object" || !Object.hasOwn(front, "name")) return folder
@@ -266,7 +267,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     const text = yield* fs.readFileString(configFile).pipe(Effect.mapError(() => renderError("RENDER_TARGET_CONFIG_INVALID", `config.yaml unreadable: ${configFile}`)))
     let parsed: unknown
     try {
-      const doc = parseDocument(text, { logLevel: "silent", merge: true })
+      const doc = parseDocument(text, HERMES_YAML_OPTIONS)
       if (doc.errors.length > 0) throw new Error("invalid")
       parsed = doc.toJS() ?? {}
     } catch {

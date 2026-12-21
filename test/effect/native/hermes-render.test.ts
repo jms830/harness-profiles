@@ -237,6 +237,22 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
   })
 
+  test("Hermes YAML 1.1 distinguishes quoted skill names and create directories from booleans", () => {
+    const w = withCreateDir()
+    const config = path.join(w.hermes, "config.yaml")
+    const directory = path.join(w.hermes, "off")
+    fs.renameSync(path.join(w.hermes, "agent-skills"), directory)
+    const skill = path.join(directory, "alpha", "SKILL.md")
+    const render = () => json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    fs.writeFileSync(config, "skills:\n  create_dir: off\n")
+    expect(render().createDir).toBeNull()
+    fs.writeFileSync(config, 'skills:\n  create_dir: "off"\n')
+    fs.writeFileSync(skill, "---\nname: on\n---\n")
+    expect(render().grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
+    fs.writeFileSync(skill, '---\nname: "on"\n---\n')
+    expect(render().grants[0]).toMatchObject({ name: "alpha", afterApply: "shadowed-by-create-dir" })
+  })
+
   test("a null name does not claim the folder alias in the catalog", () => {
     const w = withCreateDir()
     fs.writeFileSync(path.join(w.hermes, "agent-skills", "alpha", "SKILL.md"), "---\nname: null\n---\n")
