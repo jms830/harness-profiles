@@ -21,8 +21,8 @@
  *   applies only to the running platform (HERMES_PLATFORM / session platform), and `hermes-agent`
  *   is never disableable (agent/skill_utils.py:238-255, tools/skills_tool.py:392-461).
  *   `.hub`/`.archive` and other metadata dirs are excluded (agent/skill_utils.py:28-36).
- * - Curator scans only the profile's local skills dir and skips external dirs; management is an
- *   opt-in `created_by: agent` record (tools/skill_usage.py:219-241, 294-301).
+ * - Curator scans the profile's local skills and does not scan external mounts
+ *   (tools/skill_usage.py:219-241, 294-301).
  *
  * Hermes always lists its profile-local skills too, so strict grants cannot be honoured. `hermes`
  * itself is never executed: even `--version` runs a synchronous update check that shells out to git,
@@ -34,6 +34,7 @@ import { Effect, FileSystem } from "effect"
 import * as os from "node:os"
 import * as path from "node:path"
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml"
+import { inside } from "../../domain/paths.ts"
 import {
   type GrantedSkill,
   type HostContext,
@@ -66,11 +67,17 @@ export interface ExternalDirFact {
   readonly names: ReadonlyArray<string>
 }
 
+interface DiscoveredSkill {
+  readonly name: string
+  readonly path: string
+}
+
 export interface CreateDirFact {
   readonly raw: string
-  /** Real path when the entry is a directory Hermes would scan; null for `${VAR}` entries or a missing dir. */
+  /** Real path when the entry is a directory Hermes would scan. */
   readonly resolved: string | null
-  readonly names: ReadonlyArray<string>
+  readonly status: "scanned" | "missing" | "unresolved"
+  readonly skills: ReadonlyArray<DiscoveredSkill>
 }
 
 export interface HermesTargetFacts {
@@ -114,21 +121,27 @@ const isDir = (fs: FileSystem.FileSystem, p: string) =>
 /** Skills under a directory with Hermes' walk exclusions (symlinks followed, bounded, cycle-safe). */
 const walkSkills = Effect.fnUntraced(function*(root: string) {
   const fs = yield* FileSystem.FileSystem
-  const found: Array<{ name: string; path: string }> = []
+  const found: Array<DiscoveredSkill> = []
   const seen = new Set<string>()
   const stack = [root]
   let visited = 0
   while (stack.length > 0 && visited < WALK_LIMIT) {
     const dir = stack.pop()!
-    const real = yield* fs.realPath(dir).pipe(Effect.orElseSucceed(() => dir))
-    if (seen.has(real)) continue
+    const real = yield* fs.realPath(dir).pipe(Effect.orElseSucceed(() => null))
+    if (real === null || seen.has(real)) continue
     seen.add(real)
     visited++
     const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => [] as Array<string>))
     const hasSkill = entries.includes("SKILL.md")
     if (hasSkill) {
-      const body = yield* fs.readFileString(path.join(dir, "SKILL.md")).pipe(Effect.orElseSucceed(() => ""))
-      found.push({ name: nativeName(body, path.basename(dir)), path: real })
+      const target = yield* fs.realPath(path.join(real, "SKILL.md")).pipe(Effect.orElseSucceed(() => null))
+      if (target !== null && inside(real, target)) {
+        const info = yield* fs.stat(target).pipe(Effect.orElseSucceed(() => null))
+        if (info?.type === "File") {
+          const body = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => null))
+          if (body !== null) found.push({ name: nativeName(body, path.basename(dir)), path: real })
+        }
+      }
     }
     for (const entry of [...entries].sort().reverse()) {
       if (EXCLUDED_DIRS.has(entry) || (hasSkill && SUPPORT_DIRS.has(entry))) continue
@@ -198,7 +211,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
       continue
     }
     const skills = yield* walkSkills(resolved)
-    const single = yield* exists(fs, path.join(resolved, "SKILL.md"))
+    const single = skills.some((skill) => skill.path === resolved)
     externalDirs.push({ raw, resolved, kind: single ? "single-skill" : skills.length === 0 ? "empty" : "store", names: skills.map((s) => s.name) })
   }
 
@@ -215,14 +228,16 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   let createDir: CreateDirFact | null = null
   const createRaw = typeof skillsCfg.create_dir === "string" ? skillsCfg.create_dir.trim() : ""
   if (createRaw) {
-    if (createRaw.includes("$")) createDir = { raw: createRaw, resolved: null, names: [] }
+    if (createRaw.includes("$")) createDir = { raw: createRaw, resolved: null, status: "unresolved", skills: [] }
     else {
       const expanded = createRaw === "~" ? os.homedir() : createRaw.startsWith("~/") ? path.join(os.homedir(), createRaw.slice(2)) : createRaw
       const absolute = path.isAbsolute(expanded) ? expanded : path.join(home, expanded)
       const real = yield* fs.realPath(absolute).pipe(Effect.orElseSucceed(() => absolute))
       if (real !== localReal) {
         const present = yield* isDir(fs, absolute)
-        createDir = { raw: createRaw, resolved: present ? real : null, names: present ? (yield* walkSkills(real)).map((s) => s.name) : [] }
+        createDir = present
+          ? { raw: createRaw, resolved: real, status: "scanned", skills: yield* walkSkills(real) }
+          : { raw: createRaw, resolved: null, status: "missing", skills: [] }
       }
     }
   }
@@ -273,7 +288,7 @@ export const hermesRuntime = Effect.fnUntraced(function*(runtime: string | undef
 // Render + diff (pure)
 // ---------------------------------------------------------------------------------------------
 
-export type GrantEffect = "listed" | "shadowed-by-local" | "shadowed-by-create-dir" | "disabled" | "disabled-on-platform"
+export type GrantEffect = "listed" | "shadowed-by-local" | "shadowed-by-create-dir" | "unresolved-create-dir" | "disabled" | "disabled-on-platform"
 
 export interface HermesRender {
   readonly harness: "hermes"
@@ -303,7 +318,7 @@ export interface HermesRender {
   readonly negativeControls: ReadonlyArray<{ readonly raw: string; readonly finding: string }>
   readonly local: { readonly dir: string; readonly count: number; readonly shadows: ReadonlyArray<string> }
   /** `skills.create_dir` tier; null when unset. `dir` is null when the entry is a `${VAR}` reference or not a directory (not scanned or not evaluated). */
-  readonly createDir: { readonly raw: string; readonly dir: string | null; readonly count: number; readonly shadows: ReadonlyArray<string> } | null
+  readonly createDir: { readonly raw: string; readonly dir: string | null; readonly status: CreateDirFact["status"]; readonly count: number | null; readonly shadows: ReadonlyArray<string> } | null
   readonly omitted: {
     readonly topLevelKeys: ReadonlyArray<string>
     readonly skillsKeys: HermesTargetFacts["otherSkillKeys"]
@@ -337,7 +352,7 @@ export const renderHermes = (input: {
   const desired = granted.map((s) => s.path).sort()
   const current = new Set(facts.externalDirs.flatMap((d) => (d.resolved !== null ? [d.resolved] : [])))
   const localNames = new Set(facts.localSkills.map((s) => s.name))
-  const createNames = new Set(facts.createDir?.names ?? [])
+  const createSkills = facts.createDir?.skills ?? []
   const disabled = new Set(facts.disabled)
   const grants = [...granted].sort((a, b) => a.id.localeCompare(b.id)).map((skill) => {
     // `hermes-agent` is never disableable (agent/skill_utils.py:240, 255).
@@ -345,8 +360,10 @@ export const renderHermes = (input: {
     const platforms = essential ? [] : Object.entries(facts.platformDisabled).filter(([, list]) => list.includes(skill.name)).map(([p]) => p).sort()
     const afterApply: GrantEffect = localNames.has(skill.name)
       ? "shadowed-by-local"
-      : createNames.has(skill.name)
+      : createSkills.some((copy) => copy.name === skill.name && copy.path !== skill.path)
       ? "shadowed-by-create-dir"
+      : facts.createDir?.status === "unresolved"
+      ? "unresolved-create-dir"
       : !essential && disabled.has(skill.name)
       ? "disabled"
       : platforms.length > 0
@@ -355,7 +372,9 @@ export const renderHermes = (input: {
     const detail = afterApply === "shadowed-by-local"
       ? `a profile-local skill named ${skill.name} wins (local skills/ outranks create_dir and external_dirs); remove or rename the local copy`
       : afterApply === "shadowed-by-create-dir"
-      ? `a skill named ${skill.name} in skills.create_dir wins (create_dir outranks external_dirs); remove or rename it`
+      ? `a different skill named ${skill.name} in skills.create_dir conflicts with this grant (create_dir outranks external_dirs)`
+      : afterApply === "unresolved-create-dir"
+      ? "skills.create_dir references an environment value; this renderer cannot predict whether it shadows the grant"
       : afterApply === "disabled"
       ? `skills.disabled hides ${skill.name}`
       : afterApply === "disabled-on-platform"
@@ -403,7 +422,10 @@ export const renderHermes = (input: {
     diff: { externalDirs: { add, remove, keep }, changed: add.length > 0 || remove.length > 0 },
     negativeControls,
     local: { dir: facts.localSkillsDir, count: facts.localSkills.length, shadows },
-    createDir: facts.createDir ? { raw: facts.createDir.raw, dir: facts.createDir.resolved, count: facts.createDir.names.length, shadows: createShadows } : null,
+    createDir: facts.createDir ? {
+      raw: facts.createDir.raw, dir: facts.createDir.resolved, status: facts.createDir.status,
+      count: facts.createDir.status === "unresolved" ? null : createSkills.length, shadows: createShadows
+    } : null,
     omitted: {
       topLevelKeys: facts.otherTopLevelKeys,
       skillsKeys: facts.otherSkillKeys,
@@ -415,7 +437,7 @@ export const renderHermes = (input: {
     notes: [
       LIVE_RELOAD_NOTE,
       "Hermes re-reads skills.external_dirs when config.yaml's mtime changes, per process; a long-running gateway may need its own reload.",
-      "Curator: it scans only the profile's local skills/ and skips external dirs, and manages only skills opted in with a `created_by: agent` record (tools/skill_usage.py:219-241), so granted external single-skill mounts are not curated.",
+      "Curator: it scans the profile's local skills and skips granted external mounts (tools/skill_usage.py:219-241).",
       "skills.create_dir exists in Hermes 1.0.4: it is where agent-written skills are created, and its skills outrank external mounts; when unset (or equal to the local skills dir) agent-written skills go to the profile's local skills/.",
       "Not predicted: a trusted project tier (<git root>/.hermes/skills or .agents/skills for a cwd in skills.trusted_project_dirs) outranks everything and depends on the session's cwd; two different skills with the same name in the same tier (for example a grant and a whole-store mount) are ambiguous and Hermes lists neither by that name; skills.disabled / platform_disabled given as a JSON-array string are parsed as lists by Hermes but read here as one name; skills whose `platforms:`, `environments:` or `requires_apps:` frontmatter does not match the host are hidden by Hermes.",
       ...(qualified ? [] : [`semantics qualified against Hermes ${HERMES_QUALIFIED_VERSION}; target runtime version ${input.runtime.version ?? "unknown"} is unqualified`]),

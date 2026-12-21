@@ -145,11 +145,47 @@ describe("hprof render hermes: skills.create_dir tier", () => {
     const w = withCreateDir()
     const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
     expect(r.grants.map((g: any) => [g.id, g.afterApply])).toEqual([["alpha", "shadowed-by-create-dir"], ["hermes-agent", "listed"]])
-    expect(r.grants[0].detail).toMatch(/skills\.create_dir wins/)
-    expect(r.createDir).toEqual({ raw: "agent-skills", dir: path.join(w.hermes, "agent-skills"), count: 1, shadows: ["alpha"] })
+    expect(r.grants[0].detail).toMatch(/in skills\.create_dir conflicts with this grant/)
+    expect(r.createDir).toEqual({ raw: "agent-skills", dir: path.join(w.hermes, "agent-skills"), status: "scanned", count: 1, shadows: ["alpha"] })
     // create_dir is modelled, so it is not listed as an unknown skills key and its path is not echoed there.
     expect(r.omitted.skillsKeys.map((k: any) => k.key)).toEqual(["hub_token", "inline_shell"])
     expect(r.notes.join("\n")).toMatch(/skills\.create_dir exists in Hermes 1\.0\.4/)
+  })
+
+  test("a grant already present in create_dir is not a conflicting copy", () => {
+    const w = withCreateDir()
+    const file = path.join(w.hermes, "config.yaml")
+    const config = parseYaml(fs.readFileSync(file, "utf8"))
+    config.skills.create_dir = w.skills
+    fs.writeFileSync(file, stringifyYaml(config))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "listed" })
+    expect(r.createDir.shadows).toEqual([])
+  })
+
+  test("reports unknown create_dir precedence when the configuration references the environment", () => {
+    const w = withCreateDir()
+    const file = path.join(w.hermes, "config.yaml")
+    const config = parseYaml(fs.readFileSync(file, "utf8"))
+    config.skills.create_dir = "${AGENT_SKILLS}"
+    fs.writeFileSync(file, stringifyYaml(config))
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.grants[0]).toMatchObject({ name: "alpha", afterApply: "unresolved-create-dir" })
+    expect(r.createDir).toMatchObject({ dir: null, status: "unresolved", count: null })
+  })
+
+  test("only regular SKILL.md files contained within their own bundles count", () => {
+    const w = withCreateDir()
+    const scan = path.join(w.hermes, "agent-skills")
+    fs.mkdirSync(path.join(scan, "directory", "SKILL.md"), { recursive: true })
+    if (process.platform !== "win32") {
+      const bundle = path.join(scan, "linked")
+      fs.mkdirSync(bundle)
+      fs.symlinkSync(path.join(w.hermes, "SOUL.md"), path.join(bundle, "SKILL.md"))
+    }
+    const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(r.createDir).toMatchObject({ status: "scanned", count: 1 })
+    noSecrets(JSON.stringify(r))
   })
 
   test("without create_dir the field is null; a value equal to the local skills dir counts as unset", () => {
@@ -218,9 +254,21 @@ describe("hprof render with local bindings (E22)", () => {
 
 const hermesInstall = path.join(os.homedir(), ".hermes", "hermes-agent")
 const hermesPython = path.join(hermesInstall, "venv", "bin", "python")
-const hermesSkip = fs.existsSync(hermesPython) && fs.existsSync(path.join(hermesInstall, "tools", "skills_tool.py"))
-  ? undefined
-  : `Hermes install not found at ${hermesInstall}`
+const hermesRevision = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
+const hermesSkip = (() => {
+  if (!fs.existsSync(hermesPython) || !fs.existsSync(path.join(hermesInstall, "tools", "skills_tool.py"))) {
+    return `Hermes install not found at ${hermesInstall}`
+  }
+  try {
+    const head = Bun.spawnSync(["git", "-C", hermesInstall, "rev-parse", "HEAD"])
+    if (head.exitCode !== 0 || head.stdout.toString().trim() !== hermesRevision) return "Hermes source must be pinned to v1.0.4"
+    const status = Bun.spawnSync(["git", "-C", hermesInstall, "status", "--porcelain"])
+    if (status.exitCode !== 0 || status.stdout.toString().trim() !== "") return "Hermes v1.0.4 checkout has local changes"
+  } catch {
+    return "Cannot verify Hermes v1.0.4 source with git"
+  }
+  return undefined
+})()
 if (hermesSkip) console.warn(`[hermes-render] real Hermes cross-check skipped: ${hermesSkip}`)
 
 /** Hermes' discovered skills for a HERMES_HOME (no network, no bytecode writes, disposable HOME). */
