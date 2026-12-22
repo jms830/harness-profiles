@@ -259,6 +259,7 @@ export interface HermesTargetFacts {
   readonly configPresent: boolean
   readonly configMayRecover: boolean
   readonly externalDirs: ReadonlyArray<ExternalDirFact>
+  readonly agreedMountExposure: ReadonlyArray<ExternalDirFact>
   readonly disabled: ReadonlyArray<string>
   readonly unresolvedDisabled: ReadonlyArray<string>
   readonly platformDisabled: Readonly<Record<string, ReadonlyArray<string>>>
@@ -341,10 +342,12 @@ const yamlConstructorFailure = (document: ReturnType<typeof parseDocument>): "du
     const tuples: unknown[][] = []
     for (const pair of [...merged, ...own]) {
       const key = resolve(pair.key)
+      if (isMap(key)) return "rejected"
       const items = isSeq(key) ? key.items.map(construct) : null
       if (!items) construct(key)
       construct(pair.value)
-      if (rejected) return "rejected"
+      // ruamel converts a sequence key to a tuple, but its members must be hashable.
+      if (rejected || items?.some((item) => !isScalar(item))) return "rejected"
       // ruamel allows key replacement in maps with a nonempty merge.
       if (merged.length > 0) continue
       if (items) {
@@ -390,18 +393,19 @@ const plainFlowScalars = (document: ReturnType<typeof parseDocument>, text: stri
       if (node.type !== "PLAIN" || !node.range ||
           !ancestors.some((parent) => (isMap(parent) || isSeq(parent)) && parent.flow)) return
       const [start, end] = node.range
-      const suffix = text.slice(end, end + 2)
+      const suffix = text.slice(end)
       // The pinned C scanner rejects a nonblank after a colon in flow plain scalars.
       if (/:[^ \t\r\n\u0085\u2028\u2029]/u.test(node.source ?? "") ||
-          /^:[^ \t\r\n\u0085\u2028\u2029]/u.test(suffix)) {
+          /^[ \t]*:[^ \t\r\n\u0085\u2028\u2029]/u.test(suffix)) {
         rejects = true
       }
       const pair = ancestors.at(-1)
       // ruamel keeps a terminal colon before a flow delimiter in the plain
       // scalar. Quote just that token before reparsing to preserve its text.
-      if (isPair(pair) && pair.key === node && /^:[,\]}]$/.test(suffix) &&
+      const terminal = /^ *:(?=[,\]}])/.exec(suffix)?.[0]
+      if (isPair(pair) && pair.key === node && terminal &&
           isScalar(pair.value) && pair.value.source === "") {
-        rewrites.push({ start, end: end + 1, quoted: JSON.stringify((node.source ?? "") + ":") })
+        rewrites.push({ start, end: end + terminal.length, quoted: JSON.stringify((node.source ?? "") + terminal) })
       }
     }
   })
@@ -759,6 +763,19 @@ const names = (value: unknown): Array<string> => configList(value).filter((v): v
 const unresolvedNames = (value: unknown): Array<string> =>
   configList(value).flatMap((entry) => entry instanceof HermesLoaderDependent ? possibleValues(entry, Array.isArray(value)) : [])
 
+const mountSets = (entries: ReadonlyArray<ExternalDirFact>) => {
+  const rootsFor = (backend: 0 | 1) => new Set(entries.flatMap(({ resolved, loaderMounts }) => {
+    const mount = loaderMounts ? loaderMounts[backend] : resolved
+    return typeof mount === "string" ? [mount] : []
+  }))
+  const legacy = rootsFor(0)
+  const pure = rootsFor(1)
+  return {
+    current: new Set([...legacy].filter((mount) => pure.has(mount))),
+    possible: new Set([...legacy, ...pure])
+  }
+}
+
 /** Read-only inspection of an explicit Hermes profile directory. */
 export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   const fs = yield* FileSystem.FileSystem
@@ -846,6 +863,13 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     const { exposure } = yield* scanMount(raw, resolved)
     externalDirs.push(exposure)
   }
+  // Both backends can reach a root through different entries. Inspect that
+  // confirmed root even if each entry disappears from the semantic diff.
+  const scannedMounts = new Set(externalDirs.map((entry) => entry.resolved))
+  const agreedMountExposure = yield* Effect.forEach(
+    [...mountSets(externalDirs).current].filter((mount) => !scannedMounts.has(mount)),
+    (mount) => scanMount(mount, mount).pipe(Effect.map(({ exposure }) => exposure))
+  )
 
   const platformDisabled: Record<string, ReadonlyArray<string>> = {}
   const unresolvedPlatformDisabled: Record<string, ReadonlyArray<string>> = {}
@@ -896,6 +920,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     configPresent,
     configMayRecover,
     externalDirs,
+    agreedMountExposure,
     disabled: names(skillsCfg.disabled),
     unresolvedDisabled: unresolvedNames(skillsCfg.disabled),
     platformDisabled,
@@ -1055,14 +1080,7 @@ export const renderHermes = (input: {
   }
   const desired = granted.map((s) => s.path).sort()
   const desiredSet = new Set(desired)
-  const rootsFor = (backend: 0 | 1) => new Set(facts.externalDirs.flatMap(({ resolved, loaderMounts }) => {
-    const mount = loaderMounts ? loaderMounts[backend] : resolved
-    return typeof mount === "string" ? [mount] : []
-  }))
-  const legacyRoots = rootsFor(0)
-  const pureRoots = rootsFor(1)
-  const current = new Set([...legacyRoots].filter((mount) => pureRoots.has(mount)))
-  const possibleCurrent = new Set([...legacyRoots, ...pureRoots])
+  const { current, possible: possibleCurrent } = mountSets(facts.externalDirs)
   // Keep uncertain rows if they can introduce an unknown or undesired mount.
   const relevantMounts = facts.externalDirs.filter(({ loaderMounts }) => !loaderMounts ||
     loaderMounts.every((mount) => mount === null) ||
@@ -1140,7 +1158,7 @@ export const renderHermes = (input: {
   const keep = desired.filter((p) => current.has(p))
   const add = desired.filter((p) => !current.has(p))
   const proposedMounts = granted.filter((skill) => !current.has(skill.path)).map((skill) => skill.exposure)
-  const negativeControls = [...relevantMounts, ...proposedMounts].flatMap((d) =>
+  const negativeControls = [...relevantMounts, ...facts.agreedMountExposure, ...proposedMounts].flatMap((d) =>
     d.kind === "store"
       ? [{ raw: d.raw, finding: `whole-store mount exposes ${d.incomplete ? "at least " : ""}${d.names.length} skill(s) including ungranted and future additions (A1 violation); replace with single-skill mounts${d.incomplete ? ". Its full exposure is unknown because the scan was incomplete" : ""}` }]
       : d.incomplete

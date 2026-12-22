@@ -283,7 +283,9 @@ describe("hprof render hermes", () => {
       "2026-12-21: first\n2026-12-21: second",
       "2026-12-21T09:00:00.123456+01:00: first\n2026-12-21T08:00:00.123456Z: second",
       "? [a, b]\n: first\n? [a, b]\n: second",
-      "? [a, 1]\n: first\n? [a, true]\n: second"
+      "? [a, 1]\n: first\n? [a, true]\n: second",
+      "? {key: value}\n: fixture",
+      "? [sample, [nested]]\n: fixture"
     ]) {
       fs.writeFileSync(config, `%YAML 1.2\n---\n${mapping}\n${mount}`)
       expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
@@ -364,14 +366,29 @@ describe("hprof render hermes", () => {
       expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
       expect(r.negativeControls).toEqual([])
     }
+    const nested = path.join(bundle, "nested")
+    fs.mkdirSync(nested)
+    fs.writeFileSync(path.join(nested, "SKILL.md"), "---\nname: nested\ndescription: fixture\n---\n")
+    for (const [list, raw] of [["[010, 0o10]", bundle], ['["8", 010]', "8"]]) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\nskills:\n  external_dirs: ${list}\n`)
+      const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.diff.changed).toBe(false)
+      expect(r.negativeControls).toEqual([{
+        raw,
+        finding: expect.stringContaining("whole-store mount exposes 2 skill(s)")
+      }])
+      expect(r.negativeControls[0].finding).toContain("A1 violation")
+    }
   })
 
   test.skipIf(process.platform === "win32")("the pure loader preserves a terminal colon in a flow-list path", () => {
     const w = fresh({ granted: ["alpha"] })
     const bundle = path.join(w.skills, "alpha")
     fs.symlinkSync(bundle, path.join(w.hermes, "folder:"), "dir")
+    fs.symlinkSync(bundle, path.join(w.hermes, "folder :"), "dir")
+    fs.symlinkSync(bundle, path.join(w.hermes, "folder  :"), "dir")
     const config = path.join(w.hermes, "config.yaml")
-    for (const list of ["[folder:]", "[&root folder:, *root]", "[!!str folder:]"]) {
+    for (const list of ["[folder:]", "[&root folder:, *root]", "[!!str folder:]", "[folder :]", "[folder  :]"]) {
       fs.writeFileSync(config, `%YAML 1.2\n---\nskills:\n  external_dirs: ${list}\n`)
       const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
       expect(r.grants[0]).toMatchObject({ mountedNow: true })
