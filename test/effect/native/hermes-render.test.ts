@@ -290,6 +290,18 @@ describe("hprof render hermes", () => {
       fs.writeFileSync(config, `%YAML 1.2\n---\n${mapping}\n${mount}`)
       expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
     }
+    for (const directive of ["", "%YAML 1.2\n---\n"]) {
+      for (const mapping of [
+        '!!binary YQ==: first\n!!binary "YQ==": second',
+        "? [!!binary YQ==, 1]\n: first\n? [!!binary YQ==, true]\n: second"
+      ]) {
+        fs.writeFileSync(config, `${directive}${mapping}\n${mount}`)
+        expect(code(hprof("render", w.file, "dev", "hermes", "--target", w.hermes))).toBe("RENDER_TARGET_CONFIG_INVALID")
+      }
+      fs.writeFileSync(config, `${directive}!!binary YQ==: first\n"bytes:YQ==": second\n${mount}`)
+      const distinct = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(distinct.diff.changed).toBe(false)
+    }
   })
 
   test("anchored mapping keys preserve loader disagreement in mount and disable values", () => {
@@ -379,6 +391,9 @@ describe("hprof render hermes", () => {
       }])
       expect(r.negativeControls[0].finding).toContain("A1 violation")
     }
+    fs.writeFileSync(config, "%YAML 1.2\n---\nskills:\n  disabled: [010, 0o10]\n  platform_disabled:\n    telegram: [010, 0o10]\n")
+    const disabled = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(disabled.grants[0]).toMatchObject({ afterApply: "disabled", disabledOnPlatforms: ["telegram"] })
   })
 
   test.skipIf(process.platform === "win32")("the pure loader preserves a terminal colon in a flow-list path", () => {

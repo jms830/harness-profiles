@@ -151,15 +151,13 @@ const numericTag = (tag: ScalarTag): ScalarTag => ({
 })
 
 const yamlKeyValue = (value: unknown): unknown => {
+  if (typeof value === "string") return `text:${value}`
+  if (value instanceof HermesTimestamp) return `timestamp:${value.key}`
+  if (value instanceof Uint8Array) return `bytes:${Buffer.from(value).toString("base64")}`
   if (typeof value === "boolean") return value ? 1n : 0n
   if (value instanceof HermesFloat && !Number.isNaN(value.value)) return Number.isInteger(value.value) ? BigInt(value.value) : value.value
   return value
 }
-
-const sameYamlKey = (left: unknown, right: unknown): boolean =>
-  left instanceof HermesTimestamp && right instanceof HermesTimestamp
-    ? left.key === right.key
-    : yamlKeyValue(left) === yamlKeyValue(right)
 
 const HERMES_YAML_OPTIONS: NonNullable<Parameters<typeof parseDocument>[1]> = {
   version: "1.1", logLevel: "silent", merge: true, uniqueKeys: false,
@@ -338,7 +336,6 @@ const yamlConstructorFailure = (document: ReturnType<typeof parseDocument>): "du
     const { merged, own, duplicate } = flatten(collection)
     if (duplicate) return "duplicate"
     const keys = new Set<unknown>()
-    const timestamps = new Set<string>()
     const tuples: unknown[][] = []
     for (const pair of [...merged, ...own]) {
       const key = resolve(pair.key)
@@ -351,22 +348,17 @@ const yamlConstructorFailure = (document: ReturnType<typeof parseDocument>): "du
       // ruamel allows key replacement in maps with a nonempty merge.
       if (merged.length > 0) continue
       if (items) {
-        const values = items.map((item) => isScalar(item) ? item.value : undefined)
-        if (tuples.some((tuple) => tuple.length === values.length && tuple.every((item, index) => sameYamlKey(item, values[index])))) {
+        const values = items.map((item) => isScalar(item) ? yamlKeyValue(item.value) : undefined)
+        if (tuples.some((tuple) => tuple.length === values.length && tuple.every((item, index) => item === values[index]))) {
           return "duplicate"
         }
         tuples.push(values)
         continue
       }
       if (!isScalar(key)) continue
-      if (key.value instanceof HermesTimestamp) {
-        if (timestamps.has(key.value.key)) return "duplicate"
-        timestamps.add(key.value.key)
-      } else {
-        const value = yamlKeyValue(key.value)
-        if (keys.has(value)) return "duplicate"
-        keys.add(value)
-      }
+      const value = yamlKeyValue(key.value)
+      if (keys.has(value)) return "duplicate"
+      keys.add(value)
     }
   }
   return null
@@ -759,9 +751,18 @@ const configList = (value: unknown): ReadonlyArray<unknown> => {
     return hermesScalarText(entry) ?? entry
   })
 }
-const names = (value: unknown): Array<string> => configList(value).filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean)
-const unresolvedNames = (value: unknown): Array<string> =>
-  configList(value).flatMap((entry) => entry instanceof HermesLoaderDependent ? possibleValues(entry, Array.isArray(value)) : [])
+const disableNames = (value: unknown) => {
+  const entries = configList(value)
+  const isList = Array.isArray(value)
+  const forLoader = (backend: 0 | 1) => new Set(entries.flatMap((entry) =>
+    loaderText(entry instanceof HermesLoaderDependent ? entry.values[backend] : entry, isList) ?? []))
+  const legacy = forLoader(0)
+  const pure = forLoader(1)
+  return {
+    known: [...legacy].filter((name) => pure.has(name)),
+    unresolved: [...legacy].filter((name) => !pure.has(name)).concat([...pure].filter((name) => !legacy.has(name)))
+  }
+}
 
 const mountSets = (entries: ReadonlyArray<ExternalDirFact>) => {
   const rootsFor = (backend: 0 | 1) => new Set(entries.flatMap(({ resolved, loaderMounts }) => {
@@ -876,8 +877,9 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   const pd = skillsCfg.platform_disabled
   if (pd && typeof pd === "object" && !Array.isArray(pd)) {
     for (const [platform, list] of Object.entries(pd as Record<string, unknown>)) {
-      platformDisabled[safeKey(platform)] = names(list)
-      unresolvedPlatformDisabled[safeKey(platform)] = unresolvedNames(list)
+      const { known, unresolved } = disableNames(list)
+      platformDisabled[safeKey(platform)] = known
+      unresolvedPlatformDisabled[safeKey(platform)] = unresolved
     }
   }
   const otherSkillKeys = Object.entries(skillsCfg)
@@ -914,6 +916,7 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
   const sensitive = [".env", "SOUL.md", "memories", "auth.json", "sessions"]
   const sensitiveFiles: Array<string> = []
   for (const name of sensitive) if (yield* exists(fs, path.join(home, name))) sensitiveFiles.push(name)
+  const disabled = disableNames(skillsCfg.disabled)
 
   return {
     target: home,
@@ -921,8 +924,8 @@ export const inspectHermesTarget = Effect.fnUntraced(function*(target: string) {
     configMayRecover,
     externalDirs,
     agreedMountExposure,
-    disabled: names(skillsCfg.disabled),
-    unresolvedDisabled: unresolvedNames(skillsCfg.disabled),
+    disabled: disabled.known,
+    unresolvedDisabled: disabled.unresolved,
     platformDisabled,
     unresolvedPlatformDisabled,
     otherSkillKeys,
