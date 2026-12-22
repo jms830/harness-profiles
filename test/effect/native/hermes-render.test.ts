@@ -268,6 +268,16 @@ describe("hprof render hermes", () => {
       expect(fallback.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
     }
     for (const mapping of [
+      "? [sample, 1]\n: fixture",
+      "? [sample, 010]\n: first\n? [sample, 8]\n: second",
+      "? [sample, 010]\n: only"
+    ]) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\n${mapping}\n${mount}`)
+      const tuples = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(tuples.diff.changed).toBe(false)
+      expect(tuples.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
+    }
+    for (const mapping of [
       "1: first\ntrue: second",
       ".nan: first\n.NaN: second",
       "2026-12-21: first\n2026-12-21: second",
@@ -338,6 +348,38 @@ describe("hprof render hermes", () => {
     expect(redundant.diff.externalDirs.remove).toEqual([])
     expect(redundant.diff.externalDirs.add).toEqual([])
     expect(redundant.negativeControls).toEqual([])
+  })
+
+  test("loader mount comparison correlates candidates across the full list", () => {
+    const w = fresh({ granted: ["8"] })
+    const bundle = path.join(w.skills, "8")
+    fs.renameSync(path.join(w.skills, "alpha"), bundle)
+    fs.writeFileSync(path.join(bundle, "SKILL.md"), '---\nname: "8"\ndescription: fixture\n---\n')
+    fs.symlinkSync(bundle, path.join(w.hermes, "8"), "junction")
+    const config = path.join(w.hermes, "config.yaml")
+    for (const list of ['[010, 0o10]', '["8", 010]']) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\nskills:\n  external_dirs: ${list}\n`)
+      const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.grants[0]).toMatchObject({ mountedNow: true, afterApply: "listed" })
+      expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
+      expect(r.negativeControls).toEqual([])
+    }
+  })
+
+  test.skipIf(process.platform === "win32")("the pure loader preserves a terminal colon in a flow-list path", () => {
+    const w = fresh({ granted: ["alpha"] })
+    const bundle = path.join(w.skills, "alpha")
+    fs.symlinkSync(bundle, path.join(w.hermes, "folder:"), "dir")
+    const config = path.join(w.hermes, "config.yaml")
+    for (const list of ["[folder:]", "[&root folder:, *root]", "[!!str folder:]"]) {
+      fs.writeFileSync(config, `%YAML 1.2\n---\nskills:\n  external_dirs: ${list}\n`)
+      const r = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+      expect(r.grants[0]).toMatchObject({ mountedNow: true })
+      expect(r.diff).toEqual({ externalDirs: { add: [], remove: [], keep: [bundle] }, changed: false })
+    }
+    fs.writeFileSync(config, "%YAML 1.2\n---\nskills:\n  external_dirs: [folder: ]\n")
+    const mapping = json(hprof("render", w.file, "dev", "hermes", "--target", w.hermes, "--json"))
+    expect(mapping.grants[0]).toMatchObject({ mountedNow: false })
   })
 
   test("loader-dependent binary-like paths and booleans are unresolved in YAML 1.2", () => {

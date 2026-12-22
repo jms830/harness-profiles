@@ -48,8 +48,9 @@ What the render produces:
 - **Diff:** add, remove and keep for each `external_dirs` entry, classified as single-skill,
   store, missing, unresolved, env-reference or local. Incomplete scans report unknown exposure
   and retain any skill names that could be read. A loader-dependent scalar in a YAML 1.2 document
-  is reported as unresolved with its possible paths. The current mount status is unknown when
-  a loader-dependent path could point to the grant. When one loader may reject the file
+  can be reported as unresolved with its possible paths. The renderer compares both loaders'
+  resolved mount sets and reports unknown mount status when only one includes a grant.
+  When one loader may reject the file
   and fall back to an earlier config, the diff entries describe the file on disk.
   The effective change status is unknown (`changed: null`) and grant effects are `unresolved-config`.
 - **Negative controls:** a current or proposed whole-store mount is reported as an A1 violation.
