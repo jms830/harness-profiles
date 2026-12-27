@@ -77,6 +77,9 @@ const manifestFor = (root: string, agent: "claude" | "codex", extra: Record<stri
   return file
 }
 
+// Claude Code looks up its sign-in through `security` only on macOS.
+const KEYCHAIN = process.platform === "darwin"
+
 describe.skipIf(CLAUDE.length === 0)("hprof run: Claude Code shared-native-root (real binaries)", () => {
   const world = (executable: string, userSettings: Record<string, unknown> = { model: "base-model-marker" }) => {
     const root = tmp()
@@ -116,8 +119,10 @@ describe.skipIf(CLAUDE.length === 0)("hprof run: Claude Code shared-native-root 
       for (const ambient of ["USER_CLAUDEMD_MARKER", "PROJ_CLAUDEMD_MARKER", "USER_SKILL_MARKER", "PROJ_SKILL_MARKER"]) expect(text).not.toContain(ambient)
       const init = r.stdout.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).find((e) => e?.subtype === "init")
       expect(init.skills).toContain("hprof-dev:alpha")
-      expect(services(w.root)).toContain("-s Claude Code-credentials")
-      expect(services(w.root)).toContain("-a hprof-synthetic-account")
+      if (KEYCHAIN) {
+        expect(services(w.root)).toContain("-s Claude Code-credentials")
+        expect(services(w.root)).toContain("-a hprof-synthetic-account")
+      }
       expect(services(w.root)).not.toMatch(/Claude Code-credentials-[0-9a-f]{8}/)
       expect(snapshot(path.join(w.home, ".claude"))["settings.json"]).toBe(before["settings.json"])
       // `/model` in ordinary Claude rewrites the base `model`: the next launch uses it with no settings
@@ -150,7 +155,7 @@ describe.skipIf(CLAUDE.length === 0)("hprof run: Claude Code shared-native-root 
     expect(captured.some((c) => c.body?.messages)).toBe(true)
     const init = r.stdout.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).find((e) => e?.subtype === "init")
     expect(init?.permissionMode).toBe("bypassPermissions")
-    expect(services(w.root)).toContain("-a hprof-synthetic-account")
+    if (KEYCHAIN) expect(services(w.root)).toContain("-a hprof-synthetic-account")
   }, 120000)
 
   test("an ordinary CLAUDE_CONFIG_DIR is reproduced exactly (same hashed Keychain item as ordinary sessions)", async () => {
@@ -160,6 +165,7 @@ describe.skipIf(CLAUDE.length === 0)("hprof run: Claude Code shared-native-root 
     const env = { ...w.env, CLAUDE_CONFIG_DIR: ordinary }
     await hprof(["run", w.file, "dev", "claude", "degraded", "--", "-p", "probe", "--output-format", "stream-json", "--verbose"], env, w.root)
     expect(captured.find((c) => c.body?.messages)?.body.model).toBe("ordinary-dir-model")
+    if (!KEYCHAIN) return
     const hashed = /Claude Code-credentials-[0-9a-f]{8}/.exec(services(w.root))?.[0]
     expect(hashed).toBeDefined()
     // An ordinary session with the same CLAUDE_CONFIG_DIR asks for the same item.

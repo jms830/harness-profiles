@@ -189,6 +189,9 @@ describe.skipIf(skipReasons.omp !== undefined || !anyAvailable)("compiled hprof 
   }, 120_000)
 })
 
+// Claude Code looks up its sign-in through `security` only on macOS.
+const KEYCHAIN = process.platform === "darwin"
+
 describe.skipIf(skipReasons.claude !== undefined || !anyAvailable)("compiled hprof → real Claude Code", () => {
   const world = (executable: string) => {
     const root = temp("hprof-adapters-claude-")
@@ -299,7 +302,7 @@ describe.skipIf(skipReasons.claude !== undefined || !anyAvailable)("compiled hpr
       expect(init.plugins.map((plugin: any) => plugin.name)).toEqual(["hprof-dev"])
       const text = JSON.stringify(request!.body)
       for (const marker of ["UNSELECTED_MEMORY_MARKER", "USER_CLAUDEMD_MARKER", "PROJ_CLAUDEMD_MARKER", "USER_SKILL_MARKER", "UNSELECTED_MARKER"]) expect(text).not.toContain(marker)
-      expect(w.keychain()).toContain("-s Claude Code-credentials")
+      if (KEYCHAIN) expect(w.keychain()).toContain("-s Claude Code-credentials")
       expect(w.keychain()).not.toMatch(/Claude Code-credentials-[0-9a-f]{8}/)
       expect(fs.readFileSync(path.join(w.home, ".claude/settings.json"), "utf8")).toBe(settings)
       expect(r.status).toBe(1) // Expected local 400; no real model request.
@@ -326,7 +329,7 @@ describe.skipIf(skipReasons.claude !== undefined || !anyAvailable)("compiled hpr
       expect(request!.body.model).toBe("base-model-marker")
       expect(text).toContain("SELECTED_MARKER")
       for (const ambient of ["UNSELECTED_MARKER", "USER_CLAUDEMD_MARKER", "PROJ_CLAUDEMD_MARKER", "USER_SKILL_MARKER"]) expect(text).not.toContain(ambient)
-      expect(w.keychain()).toContain("-s Claude Code-credentials")
+      if (KEYCHAIN) expect(w.keychain()).toContain("-s Claude Code-credentials")
       expect(w.keychain()).not.toMatch(/Claude Code-credentials-[0-9a-f]{8}/)
       for (const line of r.stdout.split("\n").filter(Boolean)) expect(() => JSON.parse(line)).not.toThrow()
       expect(r.status).toBe(1) // Claude's own exit status for the endpoint's 400, mirrored by hprof
